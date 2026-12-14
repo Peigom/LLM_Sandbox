@@ -1,4 +1,4 @@
-"""Train a Finnish character model from random weights on local UTF-8 text."""
+"""Train a Finnish language model with character IDs or a learned BPE vocabulary."""
 
 import argparse
 from pathlib import Path
@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from model import FinnishLM, SIZES
 from optimizers import MyAdamW, MySGD
+from tokenizer import Tokenizer
 
 
 def make_batch(tokens, context, batch_size, device):
@@ -24,6 +25,7 @@ def loss_for(model, inputs, targets):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--text", type=Path, default=Path(__file__).with_name("finnish.txt"))
+    parser.add_argument("--tokenizer", type=Path, help="BPE JSON file (default: character IDs)")
     parser.add_argument("--size", choices=SIZES, default="tiny")
     parser.add_argument("--optimizer", choices=["sgd", "momentum", "adamw"], default="adamw")
     parser.add_argument("--lr", type=float)
@@ -40,20 +42,41 @@ def main():
 
     torch.manual_seed(42)
     text = args.text.read_text(encoding="utf-8")
-    alphabet = sorted(set(text))
-    index = {char: i for i, char in enumerate(alphabet)}
-    if not set(args.prompt).issubset(index):
-        parser.error("Use a prompt containing only characters in your text.")
-    # Use the last tenth for validation. Never sample across the split.
+    # Split before BPE so a token cannot straddle the validation boundary.
     split = int(len(text) * 0.9)
+    if args.tokenizer:
+        tokenizer = Tokenizer.load(args.tokenizer)
+        encode = tokenizer.encode
+        vocab_size = len(tokenizer.vocab)
+        token_info = {"tokenizer": tokenizer.to_dict()}
+        banned = (tokenizer.PAD, tokenizer.BOS, tokenizer.EOS)
+
+        def decode(ids):
+            # Sampling can end mid-character or produce invalid byte sequences.
+            return tokenizer.decode(ids, errors="replace")
+    else:
+        alphabet = sorted(set(text))
+        index = {char: i for i, char in enumerate(alphabet)}
+        if not set(args.prompt).issubset(index):
+            parser.error("Use a prompt containing only characters in your text.")
+        vocab_size = len(alphabet)
+        token_info = {"alphabet": alphabet}
+        banned = ()
+
+        def encode(string):
+            return [index[c] for c in string]
+
+        def decode(ids):
+            return "".join(alphabet[i] for i in ids)
+
+    train = torch.tensor(encode(text[:split]), dtype=torch.long)
+    valid = torch.tensor(encode(text[split:]), dtype=torch.long)
     context = SIZES[args.size][0]
-    if min(split, len(text) - split) <= context:
-        parser.error(f"Provide at least {10 * (context + 1)} characters for this context.")
-    tokens = torch.tensor([index[c] for c in text])
-    train, valid = tokens[:split], tokens[split:]
-    model = FinnishLM(len(alphabet), args.size).to(args.device)
+    if min(len(train), len(valid)) <= context:
+        parser.error(f"Each split needs at least {context + 1} tokens. Use a larger --text file.")
+    model = FinnishLM(vocab_size, args.size).to(args.device)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters on {args.device}")
-    print(f"{len(train):,} training characters, {len(valid):,} validation, {len(alphabet)} symbols")
+    print(f"{len(train):,} training tokens, {len(valid):,} validation, {vocab_size:,} symbols")
 
     if args.optimizer == "adamw":
         lr = args.lr if args.lr is not None else (0.001 if args.size == "tiny" else 0.0003)
@@ -84,12 +107,12 @@ def main():
     if args.save:
         args.save.parent.mkdir(parents=True, exist_ok=True)
         with args.save.open("xb") as file:
-            torch.save(dict(model=model.state_dict(), size=args.size, alphabet=alphabet,
+            torch.save(dict(model=model.state_dict(), size=args.size, **token_info,
                             optimizer=optimizer.state_dict(), method=args.optimizer, steps=args.steps), file)
     model.eval()
-    prompt = torch.tensor([[index[c] for c in args.prompt]], device=args.device)
-    sample = model.generate(prompt, 100)[0].tolist()
-    print("\n" + "".join(alphabet[i] for i in sample))
+    prompt = torch.tensor([encode(args.prompt)], device=args.device)
+    sample = model.generate(prompt, 100, banned=banned)[0].tolist()
+    print("\n" + decode(sample))
 
 
 if __name__ == "__main__":

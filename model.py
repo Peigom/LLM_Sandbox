@@ -1,4 +1,4 @@
-"""Decoder-only Transformer. One Unicode character is one token."""
+"""Decoder-only Transformer. Inputs are integer token IDs."""
 
 import torch
 from torch import nn
@@ -50,9 +50,12 @@ class FinnishLM(nn.Module):
         return F.linear(x, self.token.weight)
 
     @torch.no_grad()
-    def generate(self, ids, count):
+    def generate(self, ids, count, *, banned=()):
         for _ in range(count):
             logits = self(ids[:, -self.context:])[:, -1]
+            if banned:
+                # The plain text corpus contains no special tokens.
+                logits[:, list(banned)] = -torch.inf
             next_id = torch.multinomial(logits.softmax(dim=-1), 1)
             ids = torch.cat((ids, next_id), dim=1)
         return ids

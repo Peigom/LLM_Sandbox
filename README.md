@@ -1,56 +1,173 @@
 # A Finnish language model from scratch
 
 Start with three numbers in `demo.py`. Then use the same optimizer on the
-Transformer in `train.py`. Both examples start with fresh parameters. The only
-training text supplied here is Finnish, written for this exercise. There are
-no pretrained weights, downloaded datasets or pretrained tokenizers.
+Transformer in `train.py`. Both examples start with fresh parameters. The default examples use the short `finnish.txt` character corpus.
+For the Finnish BPE experiment, the tokenizer and model both start from
+scratch. The local corpus is kept outside Git.
 
-## GPU quick start in VS Code
-
-Open this folder in VS Code, press **Ctrl+Shift+P** and choose
-**Dev Containers: Reopen in Container**. The container runs your local
-`pbtfgpu:20260417` image as `ubuntu` (UID 1000). It checks the GPU on
-creation. In the container terminal, run
+## Inspect the trained 8,192-token Finnish vocabulary
 
 ```bash
-python demo.py
-python -m unittest -v
+source .venv/bin/activate
+python tokenizer.py "Koira juoksee metsässä."
+python tokenizer.py "koirallakin"
+```
+
+The second example splits into `koi`, `ra`, `lla`, `kin`. Each token is a
+byte sequence. IDs 0–255 represent individual bytes, 256–258 are reserved
+for PAD, BOS and EOS, and 259–8191 are the learned merges. The position
+of each pair in `finnish_bpe.json` determines its ID and merge priority.
+Look at `simple_bpe` in `test_tokenizer.py` first for the teaching version.
+The faster implementation in `tokenizer.py` updates counts only for affected
+pieces. It preserves whitespace, punctuation, casing and unseen UTF-8 input.
+
+### Reproduce the vocabulary
+
+The corpus comes from [HuggingFaceFW/FineWeb2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2)
+(ODC-By 1.0), subset `fin_Latn`, training split. The preparation script
+uses curl to cache 32 pages of 100 rows spaced 900,000 rows apart. It
+keeps records labeled Finnish with score ≥ 0.95, filters by length and
+letter content, normalizes to NFC and removes duplicates. Web text can
+still include foreign phrases, personal information or explicit content.
+The source can change. Keep the cached files for exact reproduction.
+
+```bash
+# Only needed if data/local/suomi.txt is absent
+python prepare_finnish.py
+
+# Save a new file to preserve the trained tokenizer
+python train_tokenizer.py --vocab-size 8192 --output another_bpe.json
+```
+
+The original 3,145 documents produced 10,811,245 characters. BPE learns
+from the first 90%. The held-out 1,081,125 characters encoded as 308,157
+tokens and decoded exactly. Corpus SHA-256 is
+`0939d1a0ccfa0aa2cde7c198c724fcb8025f5ad71d36da10612cbda413eba536`.
+
+### Use BPE with the Transformer
+
+```bash
+python train.py --text data/local/suomi.txt --tokenizer finnish_bpe.json \
+    --size 15m --device cuda --steps 10 --batch 4
+```
+
+The `15m` architecture has 18,227,968 parameters with 8,192 embeddings.
+The context is now 256 BPE tokens. Saved checkpoints include the merge
+table. Omit `--tokenizer` to reproduce the original character experiments.
+
+## GPU quick start on Ubuntu
+
+From the project directory, activate the local Python environment in each new
+terminal. In VS Code, choose **Python: Select Interpreter** and select
+`.venv/bin/python`.
+
+```bash
+source .venv/bin/activate
+python -c 'import torch; print(torch.__version__, torch.cuda.get_device_name(0))'
 python train.py --device cuda --size 15m --steps 10 --batch 4
 ```
 
-The demo is a CPU example. The last command requires CUDA and prints the
-device and parameter count before training. Files saved under `checkpoints/`
-stay in the project on the host. The `bash run_cpu.sh` examples below are
-for a host terminal. Inside the dev container, replace `bash run_cpu.sh`
-with `python`.
+The training command requires CUDA. It prints the device and parameter count
+before training. Checkpoints are only written when you pass `--save`.
 
-This setup uses Docker's experimental image mount, tested with Docker
-29.1.3. Keep both local images. The mount source `7b324d212a44` identifies
-`pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime`. Only its `/opt/conda`
-directory is mounted, read-only. VS Code uses `/opt/conda/bin/python`
-for PyTorch. The original TensorFlow interpreter remains at `/usr/bin/python`.
-
-## 1. See one update
-
-From this directory, the local Docker image already contains CPU PyTorch.
-The wrapper runs Python offline and mounts the project read-only.
-
-```bash
-bash run_cpu.sh demo.py
-bash run_cpu.sh demo.py --momentum 0.9
-bash run_cpu.sh -m unittest -v
-```
-
-With PyTorch installed directly, replace `bash run_cpu.sh` with `python3`.
-To set up a separate environment for GPU training, use a CUDA-enabled PyTorch
-build compatible with your driver and RTX 5090. See the [PyTorch installer](https://pytorch.org/get-started/locally/).
+To set up a fresh environment on another machine with Python 3.12 and a
+compatible NVIDIA driver, run these commands once in the project directory.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -c 'import torch; print(torch.__version__, torch.cuda.is_available())'
+python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install numpy
+```
+
+## Compare CBOW and Skip-gram embeddings
+
+Both models learned 384 numbers for each observed BPE token. Inspect the
+saved models with the virtual environment active. A leading space denotes
+a word start in this tokenizer.
+
+```bash
+python neighbors.py " Helsinki"
+python neighbors.py "ssa"
+python neighbors.py " metsä" --out checkpoints/embeddings-2epochs
+```
+
+The command averages cosine scores across seeds over observed token IDs.
+For ` Helsinki`, the nearest other token was ` Vantaa` in CBOW and ` Turku`
+in Skip-gram at four epochs. For `ssa`, both returned `sta`. The uncurated
+vocabulary contains fragments, ambiguous forms and some non-Finnish text.
+
+### Experiment results on the RTX 5090
+
+Each cell averages seeds 42, 43 and 44. Higher scores are better.
+The two-epoch repeat checks sensitivity to training duration after Skip-gram
+validation loss started increasing in epoch three.
+
+| Epochs | Model | Real context preferred | Same word group | Paired ending |
+| ---: | --- | ---: | ---: | ---: |
+| 2 | CBOW | 56.0% | 56.7% | 44.4% |
+| 2 | Skip-gram | 59.5% | 69.2% | 40.3% |
+| 4 | CBOW | 53.5% | 65.0% | 34.7% |
+| 4 | Skip-gram | 59.3% | 77.5% | 27.8% |
+
+- **Context** compares a center's cosine similarity to a real neighbor
+  versus a token at the same offset in a shuffled held-out window. Ties
+  count half. Random expectation is 50%. The windows overlap.
+- **Word groups** asks whether the closest of the other 39 hand-picked
+  word or stem tokens belongs to the same group. There are eight groups of
+  five, giving a random score of 4/39. At four epochs CBOW got 26, 24 and
+  28 correct. Skip-gram got 32, 31 and 30.
+- **Endings** asks whether the closest of 23 other endings is the given
+  token's Finnish vowel-harmony counterpart. Random expectation is 1/23.
+  Four-epoch counts were 9, 8 and 8 for CBOW and 6, 6 and 8 for Skip-gram.
+  These are token strings, without grammatical annotation. The small probes
+  measure local similarities and cannot establish general language ability.
+
+### How to repeat the comparison
+
+```bash
+python train_embeddings.py --out checkpoints/repeat
+python evaluate_embeddings.py --out checkpoints/repeat
+python train_embeddings.py --epochs 2 --out checkpoints/repeat-2epochs
+python evaluate_embeddings.py --out checkpoints/repeat-2epochs
+```
+
+The corpus split matches BPE training. The evaluation drops the rest of the
+document cut by the split. Each full window uses five tokens on each side
+of a center. Windows stop at blank lines, leaving 2,583,328 training and
+300,865 validation centers. Within a seed, both methods start with identical
+input and output matrices and use the same shuffled batches of 2,048 centers,
+our AdamW implementation, learning rate 0.003 and full softmax over 8,192 IDs.
+
+CBOW averages the context vectors to predict one center. Skip-gram scores
+all ten neighbors using one softmax per center, so the loss is the average
+of ten pair losses. This reuses the same logits even for repeated neighbors.
+The losses correspond to different questions. Compare them across epochs
+within one method. The shared evaluations use only the frozen input table.
+
+The four-epoch runs averaged 7.03 seconds for CBOW and 5.77 for Skip-gram,
+excluding tokenization, validation and saving. The original outputs live in
+`checkpoints/embeddings/` and `checkpoints/embeddings-2epochs/` (ignored by Git).
+Each contains `config.json`, `results.json`, evaluation data and six checkpoints.
+Each checkpoint contains the two matrices `E` and `W`, seed, method and loss
+history. The Transformer continues to use its original initialization.
+
+```python
+import torch
+
+run = torch.load("checkpoints/embeddings/skipgram-42.pt", weights_only=True)
+print(run["E"].shape)  # 8192 x 384
+print(run["E"][2134])  # input vector for " Helsinki"
+```
+
+## 1. See one update
+
+Run the CPU demo and tests with the virtual environment active.
+
+```bash
 python demo.py
+python demo.py --momentum 0.9
+python -m unittest -v
 ```
 
 The prompt is always **Koira**. We assign a trainable score to each of three
@@ -95,10 +212,10 @@ and the [weight decay paper](https://arxiv.org/abs/1711.05101).
 ## 3. Train the Finnish Transformer
 
 ```bash
-bash run_cpu.sh train.py --optimizer sgd --lr 0.03
-bash run_cpu.sh train.py --optimizer momentum --lr 0.03
-bash run_cpu.sh train.py --optimizer adamw
-bash run_cpu.sh train.py --size 15m --steps 2 --batch 1
+python train.py --optimizer sgd --lr 0.03
+python train.py --optimizer momentum --lr 0.03
+python train.py --optimizer adamw
+python train.py --size 15m --steps 2 --batch 1
 ```
 
 All runs use seed 42. Each character, including ä, ö, spaces and newlines,
@@ -115,14 +232,14 @@ The short sample is much too small to teach fluent Finnish.
 For a longer experiment, supply your own Finnish UTF-8 text file. The loader
 reads it into RAM, so start with a small excerpt. It trusts the input language.
 Choose a prompt made of characters in that file. With CUDA PyTorch installed
-you can run a short GPU check in the dev container or your virtual environment.
+you can run a short GPU check in your virtual environment.
 
 ```bash
 python train.py --device cuda --size 15m --steps 10 --batch 4
-python train.py --device cuda --size 15m --text data/local/suomi.txt \
+python train.py --device cuda --size 15m --text data/local/suomi.txt --tokenizer finnish_bpe.json \
     --prompt "Koira" --steps 1000 --batch 16 --save checkpoints/first.pt
 ```
 
-Only the second command requires your own text file. Saving is opt-in and
+The second command uses the prepared Finnish sample. Saving is opt-in and
 refuses to overwrite a checkpoint. Without `--save`, training ends after
-printing a sample. The Docker wrapper is for read-only CPU experiments.
+printing a sample.
