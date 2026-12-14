@@ -18,7 +18,7 @@ def nearest(vectors, k):
     # With S seeds, x = [E₁/||E₁||, ..., Eₛ/||Eₛ||] / √S.
     # xᵢ · xⱼ = (cos₁(i,j) + ... + cosₛ(i,j)) / S.
     x = F.normalize(torch.cat([F.normalize(v) for v in vectors], dim=1), dim=1)
-    if not torch.isfinite(x).all() or not (x.norm(dim=1) > 0.999).all():
+    if not torch.isfinite(x).all() or any((v.norm(dim=1) == 0).any() for v in vectors):
         raise ValueError("Invalid input vectors")
     # Use blocks to avoid materializing the full vocabulary-by-vocabulary matrix.
     scores, indices = [], []
@@ -43,12 +43,13 @@ def project(vectors):
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=r"precomputed_knn\[2\].*")
         mapper = UMAP(n_components=2, metric="cosine", n_neighbors=20,
-                      min_dist=0.12, random_state=42, n_jobs=1,
+                      min_dist=0.12, random_state=42, n_jobs=1, compatibility_layout=True,
                       precomputed_knn=(neighbors.int().numpy(), distances.numpy(), None))
         coords = torch.from_numpy(mapper.fit_transform(x.numpy()))
     if not torch.isfinite(coords).all():
         raise ValueError("Non-finite UMAP coordinates")
     # Audit neighborhood preservation before any screen scaling.
+    coords = coords.double()  # Avoid cancellation for tightly packed points.
     matches = []
     for start in range(0, len(coords), 512):
         batch = coords[start:start + 512]
@@ -100,6 +101,8 @@ def main():
     parser.add_argument("--reuse", action="store_true", help="Render again from cached coordinates")
     args = parser.parse_args()
     cache = args.out / "umap.json"
+    if args.output.suffix.lower() != ".html":
+        parser.error("Choose an .html output path")
     if not args.reuse:
         data = compute(args.out)
         cache.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))

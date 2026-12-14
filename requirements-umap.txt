@@ -1,2 +1,0 @@
--r requirements.txt
-umap-learn==0.6.0

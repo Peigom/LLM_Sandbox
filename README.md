@@ -97,6 +97,50 @@ For ` Helsinki`, the nearest other token was ` Vantaa` in CBOW and ` Turku`
 in Skip-gram at four epochs. For `ssa`, both returned `sta`. The uncurated
 vocabulary contains fragments, ambiguous forms and some non-Finnish text.
 
+### Explore the embeddings with UMAP
+
+Open [embedding-map.html](embedding-map.html) in a browser. It works offline.
+Search for `Helsinki`, `kaksi`, `ssa` or a numeric token ID. The ␣ symbol
+represents a leading space. Switch models while keeping the selected token,
+then use **Zoom to token** to inspect a dense group. Each dot is one of
+the 8,113 token IDs observed in training. The 79 unseen IDs are omitted.
+
+The colors distinguish BPE pieces that start with a space from those that
+do not. CBOW separates these two types particularly clearly. The orange
+points come from the selected token and its five closest neighbors in the
+original embeddings. For example, both models retrieve Finnish cities for
+`␣Helsinki`. Closely packed points may overlap at the default zoom.
+
+[visualize_embeddings.py](visualize_embeddings.py) normalizes each input
+vector separately within each seed. It concatenates the three normalized
+vectors for a token and divides by the square root of three. The dot product
+of two such rows equals their mean cosine across seeds, matching
+`neighbors.py`. Each model gets an independent UMAP fit with 20 neighbors,
+minimum distance 0.12 and random seed 42. The semantic test groups play no
+role in fitting the maps. Coordinates and axis directions are arbitrary.
+
+For each token, the script measures how many of the original ten nearest
+neighbors also occur in its ten closest points in 2D. The four-epoch
+mean overlap was 23.2% for CBOW and 11.1% for Skip-gram. This describes
+projection fidelity. Use the cosine rankings for exact comparisons.
+
+To regenerate the map from the saved checkpoints, run
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements-umap.txt
+python visualize_embeddings.py
+```
+
+The first run also caches coordinates and neighbor scores in
+`checkpoints/embeddings/umap.json`. Use `--reuse` to rebuild from that cache
+only when the checkpoints and tokenizer are unchanged. To explore the
+shorter runs, use a separate output path.
+
+```bash
+python visualize_embeddings.py --out checkpoints/embeddings-2epochs --output embedding-map-2epochs.html
+```
+
 ### Experiment results on the RTX 5090
 
 Each cell averages seeds 42, 43 and 44. Higher scores are better.

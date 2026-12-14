@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finnish embeddings · UMAP</title>
+<style>
+:root{color-scheme:light dark;--paper:#f6f7f5;--ink:#172e36;--muted:#51646c;--rule:#d8dfdf;--card:white;--first:#147e79;--other:#7563b5;--hot:#b03b08;--tint:#fff1df;--pale:#eaf2f1;--dot:#e86120}
+@media(prefers-color-scheme:dark){:root{--paper:#10191f;--ink:#ecf4f4;--muted:#adbcc2;--rule:#34454e;--card:#17242d;--first:#57d3c4;--other:#b4a1f4;--hot:#ffab69;--tint:#402c1f;--pale:#223842;--dot:#ffa458}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.45 system-ui,sans-serif}
+main{width:min(1360px,96%);margin:0 auto;padding:24px 0}
+header,.switch,.controls,.legend,.maininfo,.row,.title,.readout,.tools{display:flex;align-items:center;gap:12px}
+header,.maininfo,.row,.title,.readout{justify-content:space-between}
+header,.legend,.tools{flex-wrap:wrap}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,3vw,34px);font-weight:620;letter-spacing:-.04em}
+h2{font-size:18px;font-weight:600;letter-spacing:-.02em}
+.small,small,.value{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.14em;color:var(--muted);font-weight:650}
+button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--rule);border-radius:8px;cursor:pointer;padding:7px 12px}
+button:hover,.row:hover,.row:focus-visible{background:var(--pale)}
+button:focus-visible,input:focus-visible,canvas:focus-visible{outline:2px solid var(--first);outline-offset:2px}
+.switch{gap:3px;padding:3px;border:1px solid var(--rule);border-radius:10px;background:var(--card)}
+.switch button{border:0;font-size:14px;font-weight:550;padding:8px 18px}
+.switch button[aria-pressed=true]{color:var(--card);background:var(--ink)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 310px;background:var(--card);border-radius:16px;border:1px solid var(--rule);margin:20px 0 12px}
+.map{min-width:0;padding:16px;display:flex;flex-direction:column}
+.tools{justify-content:space-between;gap:8px}
+.controls{gap:5px}
+.controls button{font-size:14px;padding:5px 10px;min-width:34px}
+.find{position:relative;flex:1;min-width:170px;max-width:320px}
+input{width:100%;cursor:text;font-size:16px}
+#matches{position:absolute;background:var(--card);box-shadow:0 12px 35px #0002;z-index:4;width:100%;top:calc(100% + 4px);border-radius:10px;border:1px solid var(--rule);padding:4px}
+#matches button{display:flex;justify-content:space-between;width:100%;border:0}
+#matches button.active{background:var(--pale)}
+#matches p{padding:10px}
+#plane{position:relative;min-height:450px;flex:1;height:clamp(490px,64vh,810px)}
+canvas{height:100%;width:100%;display:block;position:absolute;touch-action:none;cursor:crosshair}
+.legend{gap:6px 16px;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+i{border-radius:100%;width:9px;height:9px;display:inline-block;background:var(--color)}
+.legend span:last-child{margin-left:auto}
+aside{padding:22px;border-left:1px solid var(--rule);min-width:0}
+.selected{font-size:27px;font-weight:600;letter-spacing:-.025em;color:var(--hot);overflow-wrap:anywhere}
+.readout,.title{margin-top:24px}
+.readout{margin-bottom:5px;font-size:14px}
+.row{width:100%;border:0;background:none;text-align:left;padding:9px 5px;border-radius:6px;gap:8px}
+.row b{font-weight:500;overflow-wrap:anywhere;flex:1}
+.bar{width:26%;height:5px;background:var(--rule);border-radius:3px;overflow:hidden}
+.bar div{background:var(--first);height:100%}
+#neighbors{margin:8px 0 12px}
+#inspect{margin:8px 0;color:var(--hot);background:var(--tint);border-color:transparent;width:100%;font-size:14px}
+footer{padding:0 4px;max-width:105ch}
+#tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--card);border-radius:6px;font-size:13px;padding:5px 10px;overflow-wrap:anywhere;max-width:90%;z-index:2}
+@media(max-width:850px){.layout{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid var(--rule)}#plane{min-height:300px;height:clamp(310px,80vw,560px);flex:none}.legend span:last-child{margin-left:0}main{width:95%;padding-top:14px}.map,aside{padding:12px}.switch button,.controls button,.row{min-height:42px}.title{margin-top:12px}.find{max-width:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><div class="eyebrow">Finnish BPE &nbsp; / &nbsp; UMAP</div><h1>Token embeddings</h1><p class="small" id="meta"></p></div>
+<div class="switch" aria-label="Embedding model" role="group">
+<button id="cbow" aria-pressed="true">CBOW</button><button id="skipgram" aria-pressed="false">Skip-gram</button>
+</div>
+</header>
+<section class="layout">
+<div class="map">
+<div class="tools">
+<div class="find"><input type="search" aria-label="Find a token or ID" id="search" autocomplete="off" placeholder="Find a token or ID" aria-controls="matches" aria-expanded="false" role="combobox" aria-autocomplete="list"><div id="matches" role="listbox" hidden></div></div>
+<div class="controls"><button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button><button id="reset">Fit map</button></div>
+</div>
+<div id="plane"><canvas id="plot" role="img" aria-label="UMAP of Finnish token embeddings. Search above or select a neighbor to inspect any token."></canvas><div id="tip" hidden></div></div>
+<div class="legend">
+<span><i style="--color:var(--first)"></i>Leading space</span><span><i style="--color:var(--other)"></i>No leading space</span>
+<span><i style="--color:var(--dot)"></i>Selection &amp; neighbors</span><span id="zoom"></span></div>
+</div>
+<aside>
+<div id="panel" aria-live="polite">
+<div class="maininfo"><span class="eyebrow">Selected token</span><span id="tokid" class="small"></span></div>
+<div class="selected" id="selected"></div>
+<div class="small" id="count"></div>
+</div>
+<button id="inspect">Zoom to token</button>
+<div class="title"><h2>Closest tokens</h2><span class="small">Mean cosine</span></div>
+<div id="neighbors"></div>
+<p class="small" id="source"></p>
+<div class="readout"><b>Top 10 retained in 2D</b><span id="overlap" class="value"></span></div>
+<p class="small">Average share of the ten original neighbors that also appear among the ten closest points on this map.</p>
+</aside>
+</section>
+<footer class="small">Drag to pan and scroll to zoom. Select a dot to inspect it. The symbol ␣ represents a leading space. Each model has its own UMAP axes. Compare local groups across models, since axis direction and distances between groups have no fixed linguistic meaning.</footer>
+</main>
+<script type="application/json" id="data"><!--EMBEDDINGS--></script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const data=JSON.parse(el("data").textContent), tokens=data.tokens;
+const names=tokens.map(t=>t[1].replaceAll(" ","␣").replaceAll(String.fromCharCode(10),"↵").replaceAll(String.fromCharCode(9),"⇥"));
+const tokenIndex=word=>tokens.findIndex(t=>t[1]===word);
+const fmt=n=>n.toLocaleString("en-US");
+const canvas=el("plot"),ctx=canvas.getContext("2d"),box=el("plane");
+let method="cbow", selected=tokenIndex(" Helsinki"),hover=-1,view=data.cbow, w=0,h=0,base=1,scale=1,cx=0,cy=0,drag=null;
+const anchors=[" Helsinki"," kaksi"," vuosi"," koira"," metsä"," sydän"," peli"," koulu"," äiti","ra","ssa","ssä","lla"," myös"," Suomi"," terveys"," päivä"," uusi"," hyvä"," raha"," tunti"," kaupun","kä"," yksi"," hän"," pyörä"," nyt"," vesi"," aikaa"," on","lle"," pää"].map(tokenIndex).filter(i=>i>=0);
+const points=tokens.map(()=>[0,0]);
+const palette=key=>getComputedStyle(document.documentElement).getPropertyValue("--"+key).trim();
+const first=tokens.map(t=>t[1].startsWith(" "));
+el("meta").textContent=fmt(tokens.length)+" observed tokens  ·  "+data.dim+" dimensions  ·  "+data.epochs+" epochs  ·  "+data.seeds.length+" seeds";
+function fit(){
+ const x=view.xy.map(p=>p[0]),y=view.xy.map(p=>p[1]),a=Math.min(...x),b=Math.max(...x),c=Math.min(...y),d=Math.max(...y);
+ cx=(a+b)/2;cy=(c+d)/2;base=Math.min((w-42)/(b-a),(h-42)/(d-c));scale=base; draw();
+}
+function resize(){
+ const r=window.devicePixelRatio||1;
+ w=box.clientWidth;h=box.clientHeight;
+ canvas.width=w*r;canvas.height=h*r;ctx.setTransform(r,0,0,r,0,0);fit();
+}
+function draw(){
+ if(!w)return;
+ const ink=palette("ink"),paper=palette("card"),hot=palette("hot"),dot=palette("dot");
+ const z=scale/base, radius=Math.min(3.7,1.8+Math.log2(z)*0.4);
+ el("zoom").textContent=z.toFixed(1)+"×";
+ ctx.clearRect(0,0,w,h);
+ const visible=[];
+ for(let i=0;i<points.length;i++){
+    const xy=view.xy[i],p=points[i];
+    p[0]=w/2+(xy[0]-cx)*scale;p[1]=h/2-(xy[1]-cy)*scale;
+    if(p[0]>-4&&p[1]>-4&&p[0]<w+4&&p[1]<h+4)visible.push(i);
+ }
+ function circle(i,r,color){
+    const p=points[i];ctx.fillStyle=color;ctx.beginPath();ctx.arc(p[0],p[1],r,0,Math.PI*2);ctx.fill();
+ }
+ const a=palette("first"),b=palette("other");
+ ctx.globalAlpha=Math.min(.83,.45+.12*Math.log2(z));
+ for(const i of visible)circle(i,radius,first[i]?a:b);
+ ctx.globalAlpha=1;
+ const near=view.near[selected].slice(0,5);
+ for(const i of near){circle(i,5,paper);circle(i,3.8,dot)}
+ circle(selected,8,paper);circle(selected,6.6,hot);circle(selected,2.4,paper);
+ if(hover>=0){circle(hover,5,paper);circle(hover,4,ink)}
+ const occupied=[];
+ ctx.font="500 12px system-ui";ctx.textBaseline="middle";
+ function label(i,focus){
+    const [x,y]=points[i];
+    if(x<0||y<0||x>w||y>h)return;
+    const text=names[i],length=ctx.measureText(text).width+11;
+    const opts=[[x+9,y-11],[x-length-9,y-11],[x-length/2,y-31],[x-length/2,y+9]];
+    for(const [l,t] of opts){
+      if(l<1||l+length>w-1||t<0||t+22>h)continue;
+      if(occupied.some(o=>l<o[2]+3&&l+length>o[0]-3&&t<o[3]+3&&t+22>o[1]-3))continue;
+      if(!focus&&[selected,...near].some(j=>points[j][0]>l-6&&points[j][0]<l+length+6&&points[j][1]>t-6&&points[j][1]<t+28))continue;
+      ctx.fillStyle=focus?hot:paper;ctx.globalAlpha=focus?1:.91;ctx.beginPath();ctx.roundRect(l,t,length,22,5);ctx.fill();ctx.globalAlpha=1;
+      ctx.fillStyle=focus?paper:ink;ctx.fillText(text,l+5.5,t+11);
+      occupied.push([l,t,l+length,t+22]);break;
+    }
+ }
+ label(selected,true);
+ const labels=new Set([...near,...anchors]);
+ if(z>1.8)for(const i of visible.sort((i,j)=>tokens[j][2]-tokens[i][2]))labels.add(i);
+ for(const i of labels){if(i!==selected)label(i,false); if(occupied.length>=Math.max(6,Math.floor(w*h/21000)))break}
+}
+function setZoom(next,x=w/2,y=h/2){
+ const s=base*Math.max(1,Math.min(128,next));
+ if(s===base){fit();return}
+ cx+=(x-w/2)*(1/scale-1/s);cy-=(y-h/2)*(1/scale-1/s);scale=s;draw();
+}
+function jump(){[cx,cy]=view.xy[selected];setZoom(32)}
+function clearHover(){hover=-1;el("tip").hidden=true;}
+function select(i){
+ selected=i;clearHover();el("selected").textContent=names[i];el("tokid").textContent="#"+tokens[i][0];
+ el("count").textContent=fmt(tokens[i][2])+" training occurrences";
+ const list=el("neighbors");list.replaceChildren();
+ view.near[i].slice(0,5).forEach((j,n)=>{
+    const score=view.scores[i][n]/10000,btn=document.createElement("button");
+    btn.className="row";
+    btn.innerHTML='<b></b><span class="bar"><div></div></span><span class="value"></span>';
+    btn.querySelector("b").textContent=names[j];btn.querySelector(".value").textContent=score.toFixed(3);
+    btn.querySelector(".bar div").style.width=Math.max(0,score*100)+"%";
+    btn.onpointerenter=()=>{hover=j;draw()};
+    btn.onpointerleave=()=>{clearHover();draw()};
+    btn.onclick=()=>select(j);list.append(btn);
+ });
+ if(points[i][0]<10||points[i][0]>w-10||points[i][1]<10||points[i][1]>h-10)[cx,cy]=view.xy[i];
+ draw();
+}
+function change(m){
+ method=m;view=data[m];
+ for(const key of ["cbow","skipgram"])el(key).setAttribute("aria-pressed",key===m);
+ el("overlap").textContent=(100*view.recall).toFixed(1)+"%";
+ el("source").textContent="Ranked in the original "+data.dim+" dimensions, averaged over seeds "+data.seeds.join(", ")+".";
+ fit();select(selected);
+}
+el("cbow").onclick=()=>change("cbow");el("skipgram").onclick=()=>change("skipgram");
+el("inspect").onclick=jump;el("reset").onclick=fit;el("in").onclick=()=>setZoom(scale/base*2);el("out").onclick=()=>setZoom(scale/base/2);
+function closest(x,y){
+ let best=-1,dist=100;
+ for(let j=0;j<points.length;j++){const p=points[j],d=(p[0]-x)**2+(p[1]-y)**2;if(d<dist){dist=d;best=j}}
+ return best;
+}
+canvas.onwheel=e=>{e.preventDefault();clearHover();setZoom(scale/base*Math.exp(-e.deltaY*.002),e.offsetX,e.offsetY)};
+canvas.onpointerdown=e=>{clearHover();canvas.setPointerCapture(e.pointerId);drag=[e.offsetX,e.offsetY,cx,cy]};
+canvas.onpointermove=e=>{
+ const x=e.offsetX,y=e.offsetY;
+ if(drag){cx=drag[2]-(x-drag[0])/scale;cy=drag[3]+(y-drag[1])/scale;draw();return}
+ const i=closest(x,y),tip=el("tip");
+ if(hover!==i){hover=i;draw()}
+ tip.hidden=i<0;
+ if(i>=0){tip.textContent=names[i]+"  ·  #"+tokens[i][0];tip.style.left=Math.max(1,Math.min(x+12,w-tip.offsetWidth-1))+"px";tip.style.top=(y<45?y+14:y-tip.offsetHeight-9)+"px"}
+};
+canvas.onpointerup=e=>{
+ if(drag&&Math.hypot(e.offsetX-drag[0],e.offsetY-drag[1])<4){
+  const i=closest(e.offsetX,e.offsetY);if(i>=0)select(i)
+ }
+ drag=null;
+};
+canvas.onpointerleave=()=>{clearHover();draw()};canvas.onpointercancel=()=>{drag=null};
+const field=el("search"),matches=el("matches");
+let choices=[],pos=0;
+function closeMenu(){matches.hidden=true;field.setAttribute("aria-expanded","false");field.removeAttribute("aria-activedescendant")}
+function pick(i){if(i==null)return;select(i);field.value="";closeMenu()}
+function highlight(){
+ Array.from(matches.children).forEach((b,k)=>{b.classList.toggle("active",k===pos);b.setAttribute("aria-selected",k===pos)});
+ if(choices.length)field.setAttribute("aria-activedescendant","result"+pos);else field.removeAttribute("aria-activedescendant");
+}
+field.oninput=()=>{
+ const q=field.value.toLowerCase().replaceAll(" ","␣");
+ if(!q){closeMenu();return}
+ const found=[];
+ names.forEach((name,i)=>{
+    const s=name.toLowerCase(),a=s.startsWith("␣")?s.slice(1):s;
+    const rank="#"+tokens[i][0]===q?0:a===q&&s.startsWith("␣")?1:s===q?2:String(tokens[i][0])===q?3:s.startsWith(q)||a.startsWith(q)?4:s.includes(q)?5:6;
+    if(rank<6)found.push([rank,i])
+ });
+ choices=found.sort((a,b)=>a[0]-b[0]||tokens[b[1]][2]-tokens[a[1]][2]).slice(0,7).map(d=>d[1]);
+ matches.replaceChildren();matches.hidden=false;field.setAttribute("aria-expanded","true");pos=0;
+ for(const [n,i] of choices.entries()){
+    const btn=document.createElement("button");btn.id="result"+n;btn.setAttribute("role","option");btn.textContent=names[i];
+    const small=document.createElement("small");small.textContent="#"+tokens[i][0];btn.append(small);
+    btn.onclick=()=>pick(i);matches.append(btn);
+ }
+ if(!choices.length){const p=document.createElement("p");p.textContent="No matching token";matches.append(p)}
+ highlight();
+};
+field.onkeydown=e=>{
+ if(e.key==="Escape")closeMenu();
+ if(matches.hidden||!choices.length)return;
+ if(e.key==="Enter"){e.preventDefault();pick(choices[pos])}
+ if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();pos=(pos+choices.length+(e.key==="ArrowDown"?1:-1))%choices.length;highlight()}
+};
+field.onfocus=()=>{if(field.value)field.oninput()};
+document.addEventListener("pointerdown",e=>{if(!e.target.closest(".find"))closeMenu()});
+new ResizeObserver(resize).observe(box);
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change",draw);
+resize();change(method);
+</script>
+</body>
+</html>
