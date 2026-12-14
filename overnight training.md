@@ -1,0 +1,113 @@
+# Overnight training for the Finnish 120M model
+
+Open a terminal in **VS Code Remote SSH** on the Ubuntu computer with the RTX 5090. The launcher uses the project's Python virtual environment automatically.
+
+## Start or resume training
+
+```bash
+cd ~/sandbox && bash run_overnight.sh
+```
+
+Run this as your normal user. Enter your sudo password if prompted. The launcher uses sudo to start a temporary system service and block automatic sleep. Python runs as your user.
+
+To preview the command **without starting training**, use this instead.
+
+```bash
+cd ~/sandbox && bash run_overnight.sh --check
+```
+
+## Confirm startup and disconnect
+
+```bash
+sudo journalctl -fu fin-120m
+```
+
+Look for the initial validation loss at step 0, then an increasing step number. On resume, look for `Resuming after step` followed by progress.
+
+Press **Ctrl+C** to exit the log viewer. You can now disconnect SSH, close VS Code or turn off the client computer. **Keep the GPU computer powered on.** The service runs independently of SSH. It does not restart automatically after a reboot.
+
+## Check progress after reconnecting
+
+Follow the training metrics, including loss, tokens per second and GPU temperature.
+
+```bash
+cd ~/sandbox
+tail -f checkpoints/fin-120m/metrics.jsonl
+```
+
+Watch GPU usage in a second terminal.
+
+```bash
+watch -n 2 nvidia-smi
+```
+
+Press **Ctrl+C** to exit either viewer without stopping training. If the metrics file has not appeared or the run has stopped, check the last 30 service log lines.
+
+```bash
+sudo journalctl -u fin-120m -n 30 --no-pager
+```
+
+## Pause and save
+
+Only run this when you want training to stop. Disconnecting SSH does not require this step.
+
+```bash
+sudo systemctl stop fin-120m
+```
+
+If training is still running at the next **06:50 Helsinki time**, it saves and pauses automatically. To continue from `latest.pt`, run the same launch command again.
+
+```bash
+cd ~/sandbox && bash run_overnight.sh
+```
+
+The launcher leaves a completed run alone. If full validation was interrupted, that validation pass starts again when you resume.
+
+## Check the results
+
+After all three epochs finish, view the final validation loss, perplexity and generated Finnish samples.
+
+```bash
+cd ~/sandbox
+cat checkpoints/fin-120m/result.json
+cat checkpoints/fin-120m/samples.json
+```
+
+You can also read the first epoch's results in `epoch-1.json` and `samples-1.json` in the same folder. Later epochs use the corresponding epoch number.
+
+## Generate Finnish text
+
+Once `best.pt` exists, try a Finnish prompt. Replace the quoted text to try another prompt.
+
+```bash
+cd ~/sandbox
+.venv/bin/python sample_epoch.py "Suomen pääkaupunki on" \
+    --checkpoint checkpoints/fin-120m/best.pt
+```
+
+## Run settings
+
+The estimated runtime on the RTX 5090 is **8 hours to 8 hours 20 minutes**. The 06:50 cutoff can leave a late start unfinished.
+
+| Setting | Value |
+|---|---|
+| Parameters | 120,485,376 |
+| Finnish BPE vocabulary | 8,192 tokens |
+| Transformer | 16 layers, 12 heads, embedding width 768, feed-forward width 3,072 |
+| Batch | 32 sequences of 1,024 tokens |
+| Training | 3 reshuffled epochs, 137,640 updates, about 4.51 billion tokens |
+| Optimizer | MyAdamW with gradient norm clipped at 1 |
+| Learning rate | 2,000 warmup steps to 0.0003, then cosine decay to 0.00003 |
+| Precision | BF16 autocast with FP32 weights |
+| Checkpoints | Step 500, every 2,500 steps and each epoch boundary |
+| Evaluation | Full validation and four Finnish samples after each epoch |
+
+All outputs go to `checkpoints/fin-120m/`. The previous 18M model stays in its own folder.
+
+| File | Purpose |
+|---|---|
+| `best.pt` | Model with the lowest loss on the fixed validation sample |
+| `latest.pt` | Model and optimizer state for resuming training |
+| `final.pt` | Model after the last epoch |
+| `metrics.jsonl` | Progress and performance log |
+| `result.json` | Final metrics and confirmation that training finished |
