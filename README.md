@@ -5,6 +5,41 @@ Transformer in `train.py`. Both examples start with fresh parameters. The defaul
 For the Finnish BPE experiment, the tokenizer and model both start from
 scratch. The local corpus is kept outside Git.
 
+## One epoch on the large Finnish corpus
+
+Use the project environment with `source .venv/bin/activate`. The current
+run uses the existing 8,192-token vocabulary and the raw FineWeb2 Finnish
+text export in `data/local/raw/fin_Latn/train/004_00002.txt`. It applies
+no additional text filters. The original source includes web noise and
+adult material, which the model can reproduce.
+
+```bash
+# Follow the live run (Ctrl+C stops only the log viewer)
+tail -f checkpoints/fin-18m-epoch1/metrics.jsonl
+
+# Generate with the best checkpoint once it exists
+python sample_epoch.py "Aamulla metsässä" --length 100
+```
+
+`encode_corpus.py` runs once and writes compact 16-bit ID files and a
+manifest to `data/local/fin-bpe8192/`. It verifies the source checksum,
+splits at a blank line near 90% by byte count and encodes chunks in order.
+Reuse these files for subsequent runs. The small-corpus scripts load whole
+files into RAM, so avoid passing the 6.49 GB export to them.
+
+`train_epoch.py` loads those IDs into GPU memory and shuffles 256-token
+blocks. Each next-token target is used once, including the final partial
+block. The model starts with random weights and learns its embeddings
+jointly. It uses BF16 autocast with FP32 parameters, batches of 128, gradient
+clipping, MyAdamW, an 800-step warmup and cosine learning-rate decay.
+
+`best.pt` is selected on a fixed sample of 1,024 held-out blocks.
+`latest.pt` includes the optimizer for resuming an interrupted run with
+`python train_epoch.py --resume`. The final model goes to `final.pt`.
+`result.json` reports its loss on the full validation split, and
+`samples.json` contains example outputs. Run a fresh experiment only with
+a new output path, e.g. `python train_epoch.py --out checkpoints/another-run`.
+
 ## Inspect the trained 8,192-token Finnish vocabulary
 
 ```bash
