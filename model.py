@@ -6,7 +6,11 @@ from torch.nn import functional as F
 
 
 # context length, embedding width, attention heads, blocks, feed-forward width
-SIZES = {"tiny": (64, 64, 4, 2, 256), "15m": (256, 384, 6, 8, 1664)}
+SIZES = {
+    "tiny": (64, 64, 4, 2, 256),
+    "15m": (256, 384, 6, 8, 1664),
+    "120m": (1024, 768, 12, 16, 3072),
+}
 
 
 class Block(nn.Module):

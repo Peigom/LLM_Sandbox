@@ -1,4 +1,4 @@
-"""Generate text from a saved one-epoch Transformer without loading the corpus."""
+"""Generate text from a saved Transformer without loading the corpus."""
 
 import argparse
 from pathlib import Path

@@ -1,5 +1,6 @@
 """Verify token boundaries and one-pass coverage without using a GPU."""
 
+from datetime import datetime
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,8 +9,9 @@ import numpy as np
 import torch
 
 from encode_corpus import chunks, prepare_worker, encode_chunk
+from model import FinnishLM
 from tokenizer import Tokenizer
-from train_epoch import batch_from_blocks, schedule
+from train_epoch import batch_from_blocks, next_deadline, schedule
 
 
 class EpochTests(unittest.TestCase):
@@ -40,6 +42,30 @@ class EpochTests(unittest.TestCase):
         self.assertAlmostEqual(schedule(1, 20000, 1), 1 / 800)
         self.assertAlmostEqual(schedule(800, 20000, 1), 1)
         self.assertAlmostEqual(schedule(20000, 20000, 1), 0.1)
+
+    def test_overnight_preset(self):
+        with torch.device("meta"):
+            model = FinnishLM(8192, "120m")
+        self.assertEqual(sum(p.numel() for p in model.parameters()), 120_485_376)
+        self.assertEqual(model.context, 1024)
+        self.assertEqual(len(model.blocks), 16)
+        self.assertEqual(model.blocks[0].heads, 12)
+
+    def test_single_schedule_across_epochs(self):
+        total = 3 * 45880
+        def lr(step):
+            return schedule(step, total, 0.0003, 2000)
+        self.assertAlmostEqual(lr(1), 0.0003 / 2000)
+        self.assertAlmostEqual(lr(2000), 0.0003)
+        self.assertLess(lr(45881), lr(45880))
+        self.assertAlmostEqual(lr(total), 0.00003)
+
+    def test_deadline_across_midnight(self):
+        expected = datetime(2026, 12, 15, 6, 50)
+        self.assertEqual(next_deadline("06:50", datetime(2026, 12, 14, 22)), expected)
+        self.assertEqual(next_deadline("06:50", datetime(2026, 12, 15, 1)), expected)
+        with self.assertRaises(ValueError):
+            next_deadline("24:00", expected)
 
 
 if __name__ == "__main__":
