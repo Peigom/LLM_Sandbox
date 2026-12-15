@@ -9,6 +9,8 @@ import torch
 def check_architecture(saved, config):
     if saved.get("architecture", "transformer") != config.get("architecture", "transformer"):
         raise ValueError("Checkpoint architecture mismatch")
+    if saved.get("iterations") != config.get("iterations"):
+        raise ValueError("Checkpoint recurrent iterations mismatch")
 
 
 def write_json(path, data):

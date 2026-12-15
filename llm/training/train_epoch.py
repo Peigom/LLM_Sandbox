@@ -15,8 +15,7 @@ import torch
 from torch.nn import functional as F
 
 from llm.inference.generate import sample
-from llm.model import ARCHITECTURES, build_model
-from llm.model.model import SIZES
+from llm.model import ARCHITECTURES, LLAMA_SIZES, ORIGINAL_SIZES, build_model
 from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, Tokenizer
 from llm.training.checkpoint import check_architecture, load_best, save_checkpoint, write_json
 from llm.training.optimizers import MyAdamW
@@ -140,7 +139,9 @@ def run(args):
     vocab = len(tokenizer.vocab)
     torch.manual_seed(args.seed)
     device = args.device
-    model = build_model(args.architecture, vocab, args.size).to(device)
+    model = build_model(args.architecture, vocab, args.size, iterations=args.iterations).to(device)
+    if args.gradient_checkpointing:
+        model.enable_gradient_checkpointing()
     optimizer = MyAdamW(model.parameters(), lr=args.lr)
     width = model.context
     nblocks = math.ceil((info["train_tokens"] - 1) / width)
@@ -155,6 +156,8 @@ def run(args):
                   optimizer="MyAdamW", vocabulary=vocab, corpus=info,
                   device=torch.cuda.get_device_name() if device == "cuda" else "cpu",
                   torch=str(torch.__version__))
+    if args.iterations is not None:
+        config["iterations"] = args.iterations
     step, completed, best, elapsed_before = 0, 0, float("inf"), 0.0
     latest = args.out / "latest.pt"
     bad_probes = 0
@@ -192,7 +195,8 @@ def run(args):
         raise ValueError("Warmup exceeds remaining steps")
 
     # Micro-batching can change on resume without changing the update schedule.
-    print(json.dumps(dict(config, micro_batch=args.micro_batch)), flush=True)
+    print(json.dumps(dict(config, micro_batch=args.micro_batch,
+                          gradient_checkpointing=args.gradient_checkpointing)), flush=True)
     train = load_tokens(args.data, "train", info, vocab, device)
     valid = load_tokens(args.data, "valid", info, vocab, device)
     positions = torch.arange(width + 1, device=device)
@@ -223,9 +227,12 @@ def run(args):
         return entry
 
     def weights(score):
-        return dict(model=model.state_dict(), architecture=args.architecture,
-                    size=args.size, step=step, steps=step,
-                    tokenizer=tokenizer.to_dict(), validation=score)
+        state = dict(model=model.state_dict(), architecture=args.architecture,
+                     size=args.size, step=step, steps=step,
+                     tokenizer=tokenizer.to_dict(), validation=score)
+        if args.iterations is not None:
+            state["iterations"] = args.iterations
+        return state
 
     def save_latest(score=None, *, improved=False):
         save_checkpoint(latest, dict(**weights(score), optimizer=optimizer.state_dict(),
@@ -326,7 +333,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--architecture", choices=ARCHITECTURES, default="transformer")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
-    parser.add_argument("--size", choices=SIZES, default="15m")
+    parser.add_argument("--size", choices=LLAMA_SIZES, default="15m")
+    parser.add_argument("--iterations", type=int, help="Recurrent stack passes (default 2)")
+    parser.add_argument("--gradient-checkpointing", action=argparse.BooleanOptionalAction,
+                        help="Recompute decoder blocks during backward (default on for 300m/500m)")
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--warmup", type=int, help="Linear warmup steps across the whole run")
     parser.add_argument("--stop-at", metavar="HH:MM", help="Pause at the next local HH:MM")
@@ -335,7 +345,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path)
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--micro-batch", type=int,
-                        help="Sequences per forward pass (defaults to --batch)")
+                        help="Sequences per pass (1 for 300m/500m, otherwise --batch)")
     parser.add_argument("--lr", type=float, default=0.0006)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--save-every", type=int, default=2500)
@@ -344,8 +354,20 @@ if __name__ == "__main__":
     mode.add_argument("--from-best", type=Path,
                       help="Start a new output directory at the saved step with a fresh optimizer")
     args = parser.parse_args()
+    large = args.size in ("300m", "500m")
+    if args.gradient_checkpointing is None:
+        args.gradient_checkpointing = large
+    if args.architecture == "transformer" and (args.size not in ORIGINAL_SIZES or args.gradient_checkpointing):
+        parser.error("Original Transformer supports tiny, 15m and 120m without gradient checkpointing.")
+    if args.architecture == "recurrent" and args.iterations is None:
+        args.iterations = 2
+    if args.iterations is not None and (args.architecture != "recurrent" or args.iterations < 1):
+        parser.error("--iterations requires --architecture recurrent and a positive count.")
     if args.out is None:
-        args.out = (Path(f"checkpoints/llama-{args.size}") if args.architecture == "llama"
+        name = f"{args.architecture}-{args.size}"
+        if args.iterations is not None:
+            name += f"-x{args.iterations}"
+        args.out = (Path("checkpoints") / name if args.architecture != "transformer"
                     else Path("checkpoints/fin-18m-epoch1"))
     if args.stop_at is not None:
         try:
@@ -357,7 +379,7 @@ if __name__ == "__main__":
     if args.batch < 1 or args.save_every < 1 or args.lr <= 0:
         parser.error("Use positive --batch, --lr and --save-every values.")
     if args.micro_batch is None:
-        args.micro_batch = args.batch
+        args.micro_batch = 1 if large else args.batch
     if not 1 <= args.micro_batch <= args.batch:
         parser.error("--micro-batch must be between 1 and --batch.")
     if (args.out.exists() and not args.resume) or (args.out / "result.json").exists():

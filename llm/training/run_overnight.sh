@@ -6,20 +6,51 @@ source_best=checkpoints/fin-120m/best.pt
 out=checkpoints/fin-120m-recovery
 unit=fin-120m
 
+usage() {
+    echo "Usage: bash run_overnight.sh [--llama|--hybrid|--recurrent] [--size 120m|300m|500m] [--iterations N] [--check]" >&2
+    exit 2
+}
+
 architecture=transformer
-micro_batch=16
+size=
+iterations=
 preview=false
-for option in "$@"; do
-    case "$option" in
+while (( $# )); do
+    case "$1" in
         --check) preview=true ;;
-        --llama)
-            architecture=llama
-            out=checkpoints/llama-120m
-            micro_batch=8
-            ;;
-        *) echo "Usage: bash run_overnight.sh [--llama] [--check]" >&2; exit 2 ;;
+        --llama|--hybrid|--recurrent)
+            [[ $architecture == transformer ]] || usage
+            architecture=${1#--} ;;
+        --size) (( $# >= 2 )) || usage; size=$2; shift ;;
+        --iterations) [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || usage; iterations=$2; shift ;;
+        *) usage ;;
     esac
+    shift
 done
+if [[ $architecture == hybrid || $architecture == recurrent ]]; then
+    size=${size:-300m}
+else
+    size=${size:-120m}
+fi
+# Keep 32,768 tokens per full optimizer update across contexts.
+case "$size" in
+    120m) batch=32; micro_batch=8 ;;
+    300m) batch=16; micro_batch=2 ;;
+    500m) batch=8; micro_batch=1 ;;
+    *) usage ;;
+esac
+if [[ $architecture == transformer ]]; then
+    [[ $size == 120m ]] || usage
+    micro_batch=16
+else
+    out=checkpoints/$architecture-$size
+fi
+if [[ $architecture == recurrent ]]; then
+    iterations=${iterations:-2}
+    out=$out-x$iterations
+elif [[ -n $iterations ]]; then
+    usage
+fi
 if (( EUID == 0 )); then
     echo "Run this script as your regular user. It calls sudo only for systemd-run." >&2
     exit 1
@@ -31,9 +62,12 @@ for file in .venv/bin/python llm/training/train_epoch.py llm/tokenization/finnis
     fi
 done
 
-args=(--architecture "$architecture" --size 120m --epochs 3 --batch 32
+args=(--architecture "$architecture" --size "$size" --epochs 3 --batch "$batch"
       --micro-batch "$micro_batch" --lr 0.0001 --warmup 1000
       --save-every 2500 --out "$out" --stop-at 06:50)
+if [[ $architecture == recurrent ]]; then
+    args+=(--iterations "$iterations")
+fi
 if [[ -f $out/result.json ]]; then
     echo "Training already finished. See $out/result.json"
     exit 0

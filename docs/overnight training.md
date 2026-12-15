@@ -4,6 +4,13 @@ Open a terminal in **VS Code Remote SSH** on the Ubuntu computer with the RTX 50
 
 ## Choose the model
 
+For the [larger models and recurrence](../README.md#larger-models-and-recurrence),
+preview with `bash run_overnight.sh --llama --size 300m --check`,
+`bash run_overnight.sh --hybrid --size 500m --check` or
+`bash run_overnight.sh --recurrent --size 300m --iterations 2 --check`.
+Remove `--check` to launch one run. Use the same flags to resume.
+Check the preview’s `--out` path for metrics and checkpoints.
+
 The commands below recover the **original Transformer**. For the separate
 Llama-style model, see the [Llama instructions](../README.md#llama-style-finnish-decoder).
 Use `bash run_overnight.sh --llama --check` to preview and

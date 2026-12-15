@@ -40,6 +40,8 @@ Transformer weights or Meta checkpoints.
 | tiny | 64 | 64 | 2 | 4 / 2 | 192 | 1,147,200 |
 | 15m | 256 | 384 | 8 | 6 / 2 | 960 | 18,291,072 |
 | 120m | 1,024 | 768 | 16 | 12 / 4 | 2,240 | 120,349,440 |
+| 300m | 2,048 | 1,024 | 24 | 16 / 4 | 3,008 | 301,515,776 |
+| 500m | 4,096 | 1,280 | 28 | 20 / 5 | 3,392 | 500,440,320 |
 
 [llama.py](llm/model/llama.py) applies pre-attention and pre-MLP RMSNorm,
 causal grouped-query attention with rotary query/key positions, and a
@@ -56,7 +58,7 @@ bash run_overnight.sh --llama
 sudo journalctl -fu fin-120m
 ```
 
-The Llama launcher uses an effective batch of 32 in groups of 8, a
+The default 120M Llama launcher uses an effective batch of 32 in groups of 8, a
 1,000-update warmup to 0.0001, and three epochs. It starts from scratch
 in `checkpoints/llama-120m/` on first launch and resumes that directory on
 later launches. The next 06:50 Helsinki pause still applies. The original
@@ -73,6 +75,58 @@ Once a best checkpoint exists, the sampler detects the architecture.
 The current corpus contains no EOS labels. Keep the default fixed token
 count for these runs. For a model trained with EOS labels, `--stop-at-eos`
 allows early stopping while `--length` still limits the number of new tokens.
+
+## Larger models and recurrence
+
+The following previews print the launch commands without starting training.
+Remove `--check` from **one** command to start or resume it when the
+`fin-120m` service is idle. The original no-flag command still selects the
+Transformer recovery run. Each new architecture starts from fresh weights.
+
+```bash
+bash run_overnight.sh --llama --size 300m --check
+bash run_overnight.sh --hybrid --size 300m --check
+bash run_overnight.sh --hybrid --size 500m --check
+bash run_overnight.sh --recurrent --size 300m --iterations 2 --check
+```
+
+| Mode | Context | Parameters | Checkpoint directory under `checkpoints/` |
+|---|---:|---:|---|
+| Llama 300M | 2,048 | 301,515,776 | `llama-300m/` |
+| Hybrid 300M | 2,048 | 301,738,400 | `hybrid-300m/` |
+| Hybrid 500M | 4,096 | 502,700,004 | `hybrid-500m/` |
+| Recurrent depth 300M, two passes | 2,048 | 301,515,776 | `recurrent-300m-x2/` |
+
+**Hybrid** uses three [gated delta layers](llm/model/layers/gated_deltanet.py)
+followed by one full attention layer in each group of four. The delta layers
+decay a per-head memory, write a correction to its predicted value, then
+read the updated memory. They use a causal convolution and narrower SwiGLU
+layers to keep the parameter count close to Llama. The PyTorch scan solves
+for updates in chunks of 64 tokens and resets memory for each input sequence.
+Generation recomputes the window each time. There is no persistent inference
+cache or fused GPU kernel. See the [Gated DeltaNet paper](https://arxiv.org/abs/2412.06464)
+for the recurrence.
+
+**Recurrent depth** repeats the middle half of the Llama blocks with shared
+weights. At 300M, six input blocks, twelve shared blocks executed twice and
+six output blocks give 36 block evaluations with 24 unique blocks. The pass
+count is saved in each checkpoint. Changing it during training selects a
+different run directory in the launcher. To experiment at inference, use
+
+```bash
+.venv/bin/python -m llm.inference.sample_epoch "Aamulla metsässä" \
+    --checkpoint checkpoints/recurrent-300m-x2/best.pt --iterations 3 --device cpu
+```
+
+The hybrid and recurrent launchers default to 300M. Llama defaults to 120M.
+All three support 120M, 300M and 500M. At 300M the launcher uses 16 sequences
+in micro-batches of 2. At 500M it uses 8 sequences one at a time. Both keep
+32,768 tokens per full update and enable activation checkpointing to save
+memory by recomputing blocks during backward. These are starting settings,
+with GPU speed and peak memory still to be measured. For direct use of
+`llm.training.train_epoch`, choose `--architecture hybrid` or
+`--architecture recurrent`. The trainer also accepts `--size tiny` and
+`--size 15m`, and `--no-gradient-checkpointing` disables recomputation.
 
 ## Original Transformer overnight 120M run over VS Code Remote SSH
 

@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--length", type=int, default=100)
     parser.add_argument("--stop-at-eos", action="store_true",
                         help="Allow EOS to end generation before the length limit")
+    parser.add_argument("--iterations", type=int, help="Override the saved recurrent pass count")
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
@@ -24,7 +25,11 @@ def main():
         parser.error("Use a nonempty prompt and positive --length")
     saved = torch.load(args.checkpoint, weights_only=True, map_location="cpu")
     tokenizer = Tokenizer(saved["tokenizer"]["merges"])
-    model = build_model(saved.get("architecture", "transformer"), len(tokenizer.vocab), saved["size"])
+    architecture = saved.get("architecture", "transformer")
+    iterations = saved.get("iterations") if args.iterations is None else args.iterations
+    if iterations is not None and (iterations < 1 or architecture != "recurrent"):
+        parser.error("--iterations needs a recurrent model and a positive count.")
+    model = build_model(architecture, len(tokenizer.vocab), saved["size"], iterations=iterations)
     model.load_state_dict(saved["model"])
     model.to(args.device)
     print(sample(model, tokenizer, args.prompt, args.length, args.seed, stop_at_eos=args.stop_at_eos))
