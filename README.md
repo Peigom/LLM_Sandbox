@@ -26,7 +26,55 @@ trained checkpoint. The root `run_overnight.sh` forwards to
 .venv/bin/python -m unittest discover           # includes experiments
 ```
 
-## Overnight 120M run over VS Code Remote SSH
+## Llama-style Finnish decoder
+
+Choose `--architecture llama` in `llm.training.train_epoch` for a new model.
+The original Transformer remains the default. Both use the same local BPE,
+next-token loss, optimizer, scheduler, and checkpoint format. A checkpoint
+without an architecture field is treated as an original Transformer.
+Start the Llama-style model with fresh weights. It cannot load the original
+Transformer weights or Meta checkpoints.
+
+| Preset | Context | Width | Blocks | Query / KV heads | SwiGLU width | Parameters at 8,192 tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| tiny | 64 | 64 | 2 | 4 / 2 | 192 | 1,147,200 |
+| 15m | 256 | 384 | 8 | 6 / 2 | 960 | 18,291,072 |
+| 120m | 1,024 | 768 | 16 | 12 / 4 | 2,240 | 120,349,440 |
+
+[llama.py](llm/model/llama.py) applies pre-attention and pre-MLP RMSNorm,
+causal grouped-query attention with rotary query/key positions, and a
+SwiGLU feed-forward layer. Each branch adds its output to the residual
+stream. The final RMSNorm feeds a separate vocabulary projection. All
+linear maps are bias-free. See [layers](llm/model/layers/) for the math.
+
+Run the preview at any time. Start only after the current training service
+has stopped. Both launch modes use the same systemd unit, `fin-120m`.
+
+```bash
+bash run_overnight.sh --llama --check
+bash run_overnight.sh --llama
+sudo journalctl -fu fin-120m
+```
+
+The Llama launcher uses an effective batch of 32 in groups of 8, a
+1,000-update warmup to 0.0001, and three epochs. It starts from scratch
+in `checkpoints/llama-120m/` on first launch and resumes that directory on
+later launches. The next 06:50 Helsinki pause still applies. The original
+run's validation-based recovery pause only applies to runs started with
+`--from-best`.
+
+Once a best checkpoint exists, the sampler detects the architecture.
+
+```bash
+.venv/bin/python -m llm.inference.sample_epoch "Suomen pääkaupunki on" \
+    --checkpoint checkpoints/llama-120m/best.pt --device cpu
+```
+
+The current corpus contains no EOS labels. Keep the default fixed token
+count for these runs. For a model trained with EOS labels, `--stop-at-eos`
+allows early stopping while `--length` still limits the number of new tokens.
+
+## Original Transformer overnight 120M run over VS Code Remote SSH
 
 Open a terminal connected to the Ubuntu machine with the RTX 5090. Run
 these commands as your normal user. The launcher uses the project venv.

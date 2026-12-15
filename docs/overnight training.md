@@ -2,6 +2,15 @@
 
 Open a terminal in **VS Code Remote SSH** on the Ubuntu computer with the RTX 5090. The launcher uses the project's Python virtual environment automatically.
 
+## Choose the model
+
+The commands below recover the **original Transformer**. For the separate
+Llama-style model, see the [Llama instructions](../README.md#llama-style-finnish-decoder).
+Use `bash run_overnight.sh --llama --check` to preview and
+`bash run_overnight.sh --llama` to start or resume. Its outputs live in
+`checkpoints/llama-120m/`. Both modes share one service, so only one run
+can be active through this launcher.
+
 ## Start or resume training
 
 The first launch loads `checkpoints/fin-120m/best.pt` at step 30,000 with a fresh optimizer. It continues the same epoch and data order. Subsequent launches restore the recovery run’s `latest.pt`, including optimizer state and learning rate progress. The original run stays untouched.

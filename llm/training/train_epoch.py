@@ -1,4 +1,4 @@
-"""Train FinnishLM over reshuffled passes through a pretokenized Finnish corpus."""
+"""Train a Finnish decoder over reshuffled passes through a pretokenized Finnish corpus."""
 
 import argparse
 from datetime import datetime, timedelta
@@ -14,10 +14,13 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from llm.inference.sample_epoch import sample
-from llm.model.model import FinnishLM, SIZES
+from llm.inference.generate import sample
+from llm.model import ARCHITECTURES, build_model
+from llm.model.model import SIZES
 from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, Tokenizer
+from llm.training.checkpoint import check_architecture, load_best, save_checkpoint, write_json
 from llm.training.optimizers import MyAdamW
+from llm.training.scheduler import schedule
 
 
 def loss_for(model, inputs, targets):
@@ -25,13 +28,13 @@ def loss_for(model, inputs, targets):
     return F.cross_entropy(scores.flatten(0, 1), targets.reshape(-1))
 
 
-def load_tokens(directory, name, info, vocab_size):
-    """Verify while reading. Store IDs as int16 on GPU, converting batches to long."""
+def load_tokens(directory, name, info, vocab_size, device="cuda"):
+    """Verify while reading. Store IDs as int16 on the training device, converting batches to long."""
     path = directory / (name + ".bin")
     count = info[name + "_tokens"]
     if path.stat().st_size != count * 2 or vocab_size > 32768:
         raise ValueError(f"Unexpected size for {path}")
-    data = torch.empty(count, device="cuda", dtype=torch.int16)
+    data = torch.empty(count, device=device, dtype=torch.int16)
     digest = hashlib.sha256()
     offset = 0
     with path.open("rb") as f:
@@ -71,22 +74,12 @@ def backward_batch(model, x, y, micro_batch):
     return total
 
 
-def schedule(step, total, peak, warmup=None):
-    """Linear warmup followed by cosine decay to 10% of the peak rate."""
-    if warmup is None:
-        warmup = max(1, min(800, total // 20))
-    if step <= warmup:
-        return peak * step / warmup
-    fraction = (step - warmup) / (total - warmup)
-    return peak * (0.55 + 0.45 * math.cos(math.pi * fraction))
-
-
 @torch.no_grad()
 def evaluate(model, tokens, blocks, positions, batch, check_stop):
     model.eval()
     total = torch.zeros((), device=tokens.device, dtype=torch.float64)
     count = torch.zeros((), device=tokens.device, dtype=torch.long)
-    with torch.autocast("cuda", dtype=torch.bfloat16):
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=tokens.is_cuda):
         for chunk in blocks.split(batch):
             check_stop()
             x, y = batch_from_blocks(tokens, chunk, positions)
@@ -95,35 +88,6 @@ def evaluate(model, tokens, blocks, positions, batch, check_stop):
             count += n
     model.train()
     return (total / count).item(), count.item()
-
-
-def write_json(path, data):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
-    tmp.replace(path)
-
-
-def save_checkpoint(path, contents):
-    # A failed write must leave the previous checkpoint readable.
-    tmp = path.with_suffix(".tmp")
-    torch.save(contents, tmp)
-    tmp.replace(path)
-
-
-def load_best(path, model, tokenizer, config):
-    """Keep the original data position but discard any optimizer history."""
-    source = json.loads(path.with_name("config.json").read_text())
-    for key in ("model", "context", "batch", "seed", "vocabulary", "corpus"):
-        if source[key] != config[key]:
-            raise ValueError(f"Source checkpoint mismatch for {key}")
-    saved = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-    if saved["size"] != config["model"] or saved["tokenizer"] != tokenizer.to_dict():
-        raise ValueError("Source model or tokenizer mismatch")
-    step, score = saved["step"], saved["validation"]
-    if not 0 < step < config["steps"] or score is None or not math.isfinite(score):
-        raise ValueError("Expected a validated checkpoint with training steps remaining")
-    model.load_state_dict(saved["model"])
-    return step, score
 
 
 def gpu_temperature():
@@ -175,18 +139,22 @@ def run(args):
     tokenizer = Tokenizer.load(args.tokenizer)
     vocab = len(tokenizer.vocab)
     torch.manual_seed(args.seed)
-    model = FinnishLM(vocab, args.size).cuda()
+    device = args.device
+    model = build_model(args.architecture, vocab, args.size).to(device)
     optimizer = MyAdamW(model.parameters(), lr=args.lr)
     width = model.context
     nblocks = math.ceil((info["train_tokens"] - 1) / width)
     per_epoch = math.ceil(nblocks / args.batch)
     steps = per_epoch * args.epochs
     warmup = args.warmup if args.warmup is not None else max(1, min(800, steps // 20))
-    config = dict(model=args.size, parameters=sum(p.numel() for p in model.parameters()),
+    config = dict(architecture=args.architecture, model=args.size,
+                  parameters=sum(p.numel() for p in model.parameters()),
                   epochs=args.epochs, context=width, batch=args.batch, steps=steps,
-                  peak_lr=args.lr, warmup=warmup, seed=args.seed, precision="bf16",
+                  peak_lr=args.lr, warmup=warmup, seed=args.seed,
+                  precision="bf16" if device == "cuda" else "fp32",
                   optimizer="MyAdamW", vocabulary=vocab, corpus=info,
-                  device=torch.cuda.get_device_name(), torch=str(torch.__version__))
+                  device=torch.cuda.get_device_name() if device == "cuda" else "cpu",
+                  torch=str(torch.__version__))
     step, completed, best, elapsed_before = 0, 0, float("inf"), 0.0
     latest = args.out / "latest.pt"
     bad_probes = 0
@@ -198,6 +166,7 @@ def run(args):
               flush=True)
     elif args.resume:
         previous = json.loads((args.out / "config.json").read_text())
+        previous.setdefault("architecture", "transformer")
         previous.setdefault("warmup", max(1, min(800, previous["steps"] // 20)))
         if "from_best" in previous:
             config.update(from_best=previous["from_best"], schedule_start=previous["schedule_start"])
@@ -205,6 +174,7 @@ def run(args):
             raise ValueError("Resume configuration mismatch")
         if latest.exists():
             saved = torch.load(latest, map_location="cpu", weights_only=True, mmap=True)
+            check_architecture(saved, config)
             model.load_state_dict(saved["model"])
             optimizer.load_state_dict(saved["optimizer"])
             step, best, elapsed_before = saved["step"], saved["best"], saved["seconds"]
@@ -223,16 +193,16 @@ def run(args):
 
     # Micro-batching can change on resume without changing the update schedule.
     print(json.dumps(dict(config, micro_batch=args.micro_batch)), flush=True)
-    train = load_tokens(args.data, "train", info, vocab)
-    valid = load_tokens(args.data, "valid", info, vocab)
-    positions = torch.arange(width + 1, device="cuda")
+    train = load_tokens(args.data, "train", info, vocab, device)
+    valid = load_tokens(args.data, "valid", info, vocab, device)
+    positions = torch.arange(width + 1, device=device)
     if not args.resume:
         args.out.mkdir(parents=True)
 
     # Keep the original first-epoch permutation and fixed validation probe.
-    rng = torch.Generator(device="cuda").manual_seed(args.seed)
-    order = torch.randperm(nblocks, generator=rng, device="cuda")
-    dev_order = torch.randperm(math.ceil((len(valid) - 1) / width), generator=rng, device="cuda")
+    rng = torch.Generator(device=device).manual_seed(args.seed)
+    order = torch.randperm(nblocks, generator=rng, device=device)
+    dev_order = torch.randperm(math.ceil((len(valid) - 1) / width), generator=rng, device=device)
     probe = dev_order[:1024]
 
     def token_count(update):
@@ -244,7 +214,8 @@ def run(args):
 
     def report(**values):
         entry = dict(epoch=epoch, step=step, steps=steps, tokens=token_count(step),
-                     seconds=round(elapsed(), 2), gpu_temp_c=gpu_temperature(), **values)
+                     seconds=round(elapsed(), 2),
+                     gpu_temp_c=gpu_temperature() if device == "cuda" else None, **values)
         line = json.dumps(entry, allow_nan=False)
         with (args.out / "metrics.jsonl").open("a") as log:
             print(line, file=log)
@@ -252,7 +223,8 @@ def run(args):
         return entry
 
     def weights(score):
-        return dict(model=model.state_dict(), size=args.size, step=step, steps=step,
+        return dict(model=model.state_dict(), architecture=args.architecture,
+                    size=args.size, step=step, steps=step,
                     tokenizer=tokenizer.to_dict(), validation=score)
 
     def save_latest(score=None, *, improved=False):
@@ -284,9 +256,9 @@ def run(args):
             # Reconstruct the same order on resume without replaying earlier epochs.
             if epoch > 1:
                 rng.manual_seed(args.seed + epoch - 1)
-                order = torch.randperm(nblocks, generator=rng, device="cuda")
+                order = torch.randperm(nblocks, generator=rng, device=device)
 
-            interval_loss = torch.zeros((), device="cuda")
+            interval_loss = torch.zeros((), device=device)
             interval_start = time.monotonic()
             last = step
             while step < epoch * per_epoch:
@@ -335,7 +307,8 @@ def run(args):
                 samples.append(sample(model, tokenizer, prompt))
             write_json(args.out / f"samples-{epoch}.json", samples)
             result = report(full_validation=full, perplexity=math.exp(full), validation_tokens=count,
-                            best_probe=best, peak_gpu_bytes=torch.cuda.max_memory_allocated())
+                            best_probe=best,
+                            peak_gpu_bytes=torch.cuda.max_memory_allocated() if device == "cuda" else 0)
             write_json(args.out / f"epoch-{epoch}.json", result)
             if epoch == args.epochs:
                 save_checkpoint(args.out / "final.pt", weights(full))
@@ -351,13 +324,15 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--architecture", choices=ARCHITECTURES, default="transformer")
+    parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--size", choices=SIZES, default="15m")
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--warmup", type=int, help="Linear warmup steps across the whole run")
     parser.add_argument("--stop-at", metavar="HH:MM", help="Pause at the next local HH:MM")
     parser.add_argument("--data", type=Path, default=Path("data/local/fin-bpe8192"))
     parser.add_argument("--tokenizer", type=Path, default=DEFAULT_TOKENIZER)
-    parser.add_argument("--out", type=Path, default=Path("checkpoints/fin-18m-epoch1"))
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--micro-batch", type=int,
                         help="Sequences per forward pass (defaults to --batch)")
@@ -369,6 +344,9 @@ if __name__ == "__main__":
     mode.add_argument("--from-best", type=Path,
                       help="Start a new output directory at the saved step with a fresh optimizer")
     args = parser.parse_args()
+    if args.out is None:
+        args.out = (Path(f"checkpoints/llama-{args.size}") if args.architecture == "llama"
+                    else Path("checkpoints/fin-18m-epoch1"))
     if args.stop_at is not None:
         try:
             args.stop_at = next_deadline(args.stop_at, datetime.now())
