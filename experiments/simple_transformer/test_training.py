@@ -5,9 +5,9 @@ from copy import deepcopy
 
 import torch
 
-from model import FinnishLM
-from optimizers import MyAdamW, MySGD
-from train import make_batch
+from llm.model.model import FinnishLM
+from llm.training.optimizers import MyAdamW, MySGD
+from experiments.simple_transformer.train import make_batch
 
 
 class TrainingTests(unittest.TestCase):

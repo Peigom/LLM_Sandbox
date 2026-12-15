@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import time
 
-from tokenizer import PIECE, Tokenizer
+from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, PIECE, Tokenizer
 
 
 def prepare_worker(vocab):
@@ -49,7 +49,7 @@ def encode_chunk(task):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--text", type=Path, default=Path("data/local/raw/fin_Latn/train/004_00002.txt"))
-    parser.add_argument("--tokenizer", type=Path, default=Path("finnish_bpe.json"))
+    parser.add_argument("--tokenizer", type=Path, default=DEFAULT_TOKENIZER)
     parser.add_argument("--out", type=Path, default=Path("data/local/fin-bpe8192"))
     parser.add_argument("--workers", type=int, default=12)
     args = parser.parse_args()

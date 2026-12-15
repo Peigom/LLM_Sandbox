@@ -1,7 +1,6 @@
 """Project trained token embeddings with UMAP and build an offline explorer."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import warnings
@@ -9,8 +8,8 @@ import warnings
 import torch
 from torch.nn import functional as F
 
-from evaluate_embeddings import GROUPS, PAIRS
-from tokenizer import Tokenizer
+from experiments.word2vec.evaluate_embeddings import GROUPS, PAIRS
+from experiments.word2vec import checkpoint_tokenizer
 
 
 def nearest(vectors, k):
@@ -64,10 +63,7 @@ def project(vectors):
 
 def compute(directory):
     config = json.loads((directory / "config.json").read_text())
-    path = Path(config["tokenizer"])
-    if hashlib.sha256(path.read_bytes()).hexdigest() != config["tokenizer_hash"]:
-        raise ValueError("Tokenizer differs from checkpoint")
-    tokenizer = Tokenizer.load(path)
+    tokenizer = checkpoint_tokenizer(config)
     counts = torch.load(directory / "evaluation.pt", weights_only=True, map_location="cpu")["counts"]
     ids = (counts > 0).nonzero().flatten()
     if len(counts) != len(tokenizer.vocab) or len(ids) < 20:
@@ -97,7 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("checkpoints/embeddings"),
                         help="Directory holding the trained checkpoints")
-    parser.add_argument("--output", type=Path, default=Path("embedding-map.html"))
+    parser.add_argument("--output", type=Path, default=Path(__file__).with_name("embedding-map.html"))
     parser.add_argument("--reuse", action="store_true", help="Render again from cached coordinates")
     args = parser.parse_args()
     cache = args.out / "umap.json"

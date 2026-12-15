@@ -5,7 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tokenizer import BASE_SIZE, PIECE, Tokenizer, count_pairs, merge_pair
+from llm.tokenization.tokenizer import (
+    BASE_SIZE, DEFAULT_TOKENIZER, PIECE, Tokenizer, count_pairs, merge_pair,
+)
 
 
 def simple_bpe(text, target):
@@ -51,7 +53,7 @@ class TokenizerTests(unittest.TestCase):
                 tokenizer.save(path)
 
     def test_finnish_vocabulary(self):
-        tokenizer = Tokenizer.load(Path(__file__).with_name("finnish_bpe.json"))
+        tokenizer = Tokenizer.load(DEFAULT_TOKENIZER)
         self.assertEqual(len(tokenizer.vocab), 8192)
         self.assertEqual(len(tokenizer.ranks), 7933)
         ordinary = tokenizer.vocab[:256] + tokenizer.vocab[BASE_SIZE:]

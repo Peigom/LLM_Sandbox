@@ -10,8 +10,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from optimizers import MyAdamW
-from tokenizer import Tokenizer
+from llm.training.optimizers import MyAdamW
+from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, Tokenizer
 
 
 def windows(ids, newline, radius):
@@ -119,7 +119,7 @@ def train_one(args, train, valid, vocab_size, seed, method):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--text", type=Path, default=Path("data/local/suomi.txt"))
-    parser.add_argument("--tokenizer", type=Path, default=Path("finnish_bpe.json"))
+    parser.add_argument("--tokenizer", type=Path, default=DEFAULT_TOKENIZER)
     parser.add_argument("--out", type=Path, default=Path("checkpoints/embeddings"))
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44])
     parser.add_argument("--epochs", type=int, default=4)

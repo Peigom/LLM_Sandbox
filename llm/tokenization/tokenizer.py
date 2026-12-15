@@ -11,6 +11,7 @@ import re
 # A word can include its preceding space. Separate punctuation and short
 # number groups. The final alternative preserves everything else, even '\n'.
 PIECE = re.compile(r" ?[^\W\d_]+| ?\d{1,3}| ?[^\w\s]+|.", re.DOTALL)
+DEFAULT_TOKENIZER = Path(__file__).with_name("finnish_bpe.json")
 SPECIAL = ("<PAD>", "<BOS>", "<EOS>")
 BASE_SIZE = 256 + len(SPECIAL)
 
@@ -167,7 +168,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Inspect a trained Finnish BPE tokenizer.")
     parser.add_argument("text", nargs="?", default="Koira juoksee metsässä.")
-    parser.add_argument("--tokenizer", type=Path, default=Path(__file__).with_name("finnish_bpe.json"))
+    parser.add_argument("--tokenizer", type=Path, default=DEFAULT_TOKENIZER)
     args = parser.parse_args()
     tokenizer = Tokenizer.load(args.tokenizer)
     ids = tokenizer.encode(args.text)

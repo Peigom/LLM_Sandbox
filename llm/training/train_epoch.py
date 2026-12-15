@@ -14,10 +14,15 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from model import FinnishLM, SIZES
-from optimizers import MyAdamW
-from tokenizer import Tokenizer
-from train import loss_for
+from llm.inference.sample_epoch import sample
+from llm.model.model import FinnishLM, SIZES
+from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, Tokenizer
+from llm.training.optimizers import MyAdamW
+
+
+def loss_for(model, inputs, targets):
+    scores = model(inputs)
+    return F.cross_entropy(scores.flatten(0, 1), targets.reshape(-1))
 
 
 def load_tokens(directory, name, info, vocab_size):
@@ -90,22 +95,6 @@ def evaluate(model, tokens, blocks, positions, batch, check_stop):
             count += n
     model.train()
     return (total / count).item(), count.item()
-
-
-@torch.no_grad()
-def sample(model, tokenizer, prompt, length=80, seed=1234):
-    model.eval()
-    device = model.token.weight.device
-    rng = torch.Generator(device=device).manual_seed(seed)
-    ids = torch.tensor([tokenizer.encode(prompt)], device=device)
-    for _ in range(length):
-        logits = model(ids[:, -model.context:])[:, -1]
-        logits[:, [tokenizer.PAD, tokenizer.BOS, tokenizer.EOS]] = -torch.inf
-        scores, top = logits.topk(40)
-        choice = torch.multinomial(F.softmax(scores / 0.8, dim=1), 1, generator=rng)
-        ids = torch.cat((ids, top.gather(1, choice)), dim=1)
-    model.train()
-    return tokenizer.decode(ids[0].tolist(), errors="replace")
 
 
 def write_json(path, data):
@@ -367,7 +356,7 @@ if __name__ == "__main__":
     parser.add_argument("--warmup", type=int, help="Linear warmup steps across the whole run")
     parser.add_argument("--stop-at", metavar="HH:MM", help="Pause at the next local HH:MM")
     parser.add_argument("--data", type=Path, default=Path("data/local/fin-bpe8192"))
-    parser.add_argument("--tokenizer", type=Path, default=Path("finnish_bpe.json"))
+    parser.add_argument("--tokenizer", type=Path, default=DEFAULT_TOKENIZER)
     parser.add_argument("--out", type=Path, default=Path("checkpoints/fin-18m-epoch1"))
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--micro-batch", type=int,

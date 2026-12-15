@@ -1,7 +1,6 @@
 """Compare frozen input embeddings on the same questions, without fitting a classifier."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 from statistics import mean, stdev
@@ -9,8 +8,8 @@ from statistics import mean, stdev
 import torch
 from torch.nn import functional as F
 
-from tokenizer import Tokenizer
-from train_embeddings import split_window
+from experiments.word2vec import checkpoint_tokenizer
+from experiments.word2vec.train_embeddings import split_window
 
 
 # Every item is a single word-initial BPE token, including the leading space.
@@ -98,10 +97,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("checkpoints/embeddings"))
     args = parser.parse_args()
     config = json.loads((args.out / "config.json").read_text())
-    path = Path(config["tokenizer"])
-    if hashlib.sha256(path.read_bytes()).hexdigest() != config["tokenizer_hash"]:
-        parser.error("The tokenizer differs from the training run.")
-    tokenizer = Tokenizer.load(path)
+    tokenizer = checkpoint_tokenizer(config)
     data = torch.load(args.out / "evaluation.pt", weights_only=True)
     groups, endings = make_queries(tokenizer, data["counts"])
     print("Minimum training occurrences:", int(data["counts"][groups[0]].min()),

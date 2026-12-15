@@ -4,22 +4,17 @@ import argparse
 from pathlib import Path
 
 import torch
-from torch.nn import functional as F
 
-from model import FinnishLM, SIZES
-from optimizers import MyAdamW, MySGD
-from tokenizer import Tokenizer
+from llm.model.model import FinnishLM, SIZES
+from llm.training.optimizers import MyAdamW, MySGD
+from llm.tokenization.tokenizer import Tokenizer
+from llm.training.train_epoch import loss_for
 
 
 def make_batch(tokens, context, batch_size, device):
     start = torch.randint(len(tokens) - context, (batch_size, 1))
     window = tokens[start + torch.arange(context + 1)].to(device)
     return window[:, :-1], window[:, 1:]  # "koi" predicts "oir"
-
-
-def loss_for(model, inputs, targets):
-    scores = model(inputs)
-    return F.cross_entropy(scores.flatten(0, 1), targets.reshape(-1))
 
 
 def main():

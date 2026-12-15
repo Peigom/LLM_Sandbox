@@ -1,9 +1,30 @@
 # A Finnish language model from scratch
 
-Start with three numbers in `demo.py`. Then use the same optimizer on the
-Transformer in `train.py`. Both examples start with fresh parameters. The default examples use the short `finnish.txt` character corpus.
-For the Finnish BPE experiment, the tokenizer and model both start from
-scratch. The local corpus is kept outside Git.
+The Finnish language model lives in [llm/](llm/). Run Python commands
+from the repository root with the virtual environment active. Use
+`python -m` so Python can resolve imports across packages.
+
+| Directory | Purpose |
+|---|---|
+| [llm/model/](llm/model/) | Transformer architecture |
+| [llm/tokenization/](llm/tokenization/) | Finnish BPE tokenizer, vocabulary and vocabulary training |
+| [llm/preprocessing/](llm/preprocessing/) | Corpus preparation and encoding |
+| [llm/training/](llm/training/) | Training, validation, optimizers and overnight launcher |
+| [llm/inference/](llm/inference/) | Generate text using the tokenizer embedded in a checkpoint |
+| [tests/](tests/) | Main pipeline tests |
+| [experiments/](experiments/) | Optional Word2Vec, small Transformer and optimizer examples |
+| `data/local/` and `checkpoints/` | Local corpora and saved runs, ignored by Git |
+
+The main pipeline has no dependency on `experiments/`. For inference alone,
+you need PyTorch, the model, tokenization and inference packages, and a
+trained checkpoint. The root `run_overnight.sh` forwards to
+[the training launcher](llm/training/run_overnight.sh). See the
+[overnight guide](docs/overnight%20training.md) for recovery instructions.
+
+```bash
+.venv/bin/python -m unittest discover -s tests  # main pipeline
+.venv/bin/python -m unittest discover           # includes experiments
+```
 
 ## Overnight 120M run over VS Code Remote SSH
 
@@ -62,7 +83,7 @@ for model outputs, keeping the previous 18M experiment separate.
   four Finnish generations (`samples-1.json`, etc.).
 
 ```bash
-.venv/bin/python sample_epoch.py "Aamulla metsässä" --checkpoint checkpoints/fin-120m-recovery/best.pt
+.venv/bin/python -m llm.inference.sample_epoch "Aamulla metsässä" --checkpoint checkpoints/fin-120m-recovery/best.pt
 ```
 
 ## One epoch on the large Finnish corpus
@@ -78,16 +99,16 @@ adult material, which the model can reproduce.
 tail -f checkpoints/fin-18m-epoch1/metrics.jsonl
 
 # Generate with the best checkpoint once it exists
-python sample_epoch.py "Aamulla metsässä" --length 100
+python -m llm.inference.sample_epoch "Aamulla metsässä" --length 100
 ```
 
-`encode_corpus.py` runs once and writes compact 16-bit ID files and a
+`llm/preprocessing/encode_corpus.py` runs once and writes compact 16-bit ID files and a
 manifest to `data/local/fin-bpe8192/`. It verifies the source checksum,
 splits at a blank line near 90% by byte count and encodes chunks in order.
 Reuse these files for subsequent runs. The small-corpus scripts load whole
 files into RAM, so avoid passing the 6.49 GB export to them.
 
-`train_epoch.py` loads those IDs into GPU memory and shuffles 256-token
+`llm/training/train_epoch.py` loads those IDs into GPU memory and shuffles 256-token
 blocks. Each next-token target is used once, including the final partial
 block. The model starts with random weights and learns its embeddings
 jointly. It uses BF16 autocast with FP32 parameters, batches of 128, gradient
@@ -95,25 +116,25 @@ clipping, MyAdamW, an 800-step warmup and cosine learning-rate decay.
 
 `best.pt` is selected on a fixed sample of 1,024 held-out blocks.
 `latest.pt` includes the optimizer for resuming an interrupted run with
-`python train_epoch.py --resume`. The final model goes to `final.pt`.
+`python -m llm.training.train_epoch --resume`. The final model goes to `final.pt`.
 `result.json` reports its loss on the full validation split, and
 `samples.json` contains example outputs. Run a fresh experiment only with
-a new output path, e.g. `python train_epoch.py --out checkpoints/another-run`.
+a new output path, e.g. `python -m llm.training.train_epoch --out checkpoints/another-run`.
 
 ## Inspect the trained 8,192-token Finnish vocabulary
 
 ```bash
 source .venv/bin/activate
-python tokenizer.py "Koira juoksee metsässä."
-python tokenizer.py "koirallakin"
+python -m llm.tokenization.tokenizer "Koira juoksee metsässä."
+python -m llm.tokenization.tokenizer "koirallakin"
 ```
 
 The second example splits into `koi`, `ra`, `lla`, `kin`. Each token is a
 byte sequence. IDs 0–255 represent individual bytes, 256–258 are reserved
 for PAD, BOS and EOS, and 259–8191 are the learned merges. The position
-of each pair in `finnish_bpe.json` determines its ID and merge priority.
-Look at `simple_bpe` in `test_tokenizer.py` first for the teaching version.
-The faster implementation in `tokenizer.py` updates counts only for affected
+of each pair in `llm/tokenization/finnish_bpe.json` determines its ID and merge priority.
+Look at `simple_bpe` in `tests/test_tokenizer.py` first for the teaching version.
+The faster implementation in `llm/tokenization/tokenizer.py` updates counts only for affected
 pieces. It preserves whitespace, punctuation, casing and unseen UTF-8 input.
 
 ### Reproduce the vocabulary
@@ -128,10 +149,10 @@ The source can change. Keep the cached files for exact reproduction.
 
 ```bash
 # Only needed if data/local/suomi.txt is absent
-python prepare_finnish.py
+python -m llm.preprocessing.prepare_finnish
 
 # Save a new file to preserve the trained tokenizer
-python train_tokenizer.py --vocab-size 8192 --output another_bpe.json
+python -m llm.tokenization.train_tokenizer --vocab-size 8192 --output another_bpe.json
 ```
 
 The original 3,145 documents produced 10,811,245 characters. BPE learns
@@ -142,7 +163,7 @@ tokens and decoded exactly. Corpus SHA-256 is
 ### Use BPE with the Transformer
 
 ```bash
-python train.py --text data/local/suomi.txt --tokenizer finnish_bpe.json \
+python -m experiments.simple_transformer.train --text data/local/suomi.txt --tokenizer llm/tokenization/finnish_bpe.json \
     --size 15m --device cuda --steps 10 --batch 4
 ```
 
@@ -159,7 +180,7 @@ terminal. In VS Code, choose **Python: Select Interpreter** and select
 ```bash
 source .venv/bin/activate
 python -c 'import torch; print(torch.__version__, torch.cuda.get_device_name(0))'
-python train.py --device cuda --size 15m --steps 10 --batch 4
+python -m experiments.simple_transformer.train --device cuda --size 15m --steps 10 --batch 4
 ```
 
 The training command requires CUDA. It prints the device and parameter count
@@ -182,9 +203,9 @@ saved models with the virtual environment active. A leading space denotes
 a word start in this tokenizer.
 
 ```bash
-python neighbors.py " Helsinki"
-python neighbors.py "ssa"
-python neighbors.py " metsä" --out checkpoints/embeddings-2epochs
+python -m experiments.word2vec.neighbors " Helsinki"
+python -m experiments.word2vec.neighbors "ssa"
+python -m experiments.word2vec.neighbors " metsä" --out checkpoints/embeddings-2epochs
 ```
 
 The command averages cosine scores across seeds over observed token IDs.
@@ -194,7 +215,7 @@ vocabulary contains fragments, ambiguous forms and some non-Finnish text.
 
 ### Explore the embeddings with UMAP
 
-Open [embedding-map.html](embedding-map.html) in a browser. It works offline.
+Open [embedding-map.html](experiments/word2vec/embedding-map.html) in a browser. It works offline.
 Search for `Helsinki`, `kaksi`, `ssa` or a numeric token ID. The ␣ symbol
 represents a leading space. Switch models while keeping the selected token,
 then use **Zoom to token** to inspect a dense group. Each dot is one of
@@ -206,11 +227,11 @@ points come from the selected token and its five closest neighbors in the
 original embeddings. For example, both models retrieve Finnish cities for
 `␣Helsinki`. Closely packed points may overlap at the default zoom.
 
-[visualize_embeddings.py](visualize_embeddings.py) normalizes each input
+[visualize_embeddings.py](experiments/word2vec/visualize_embeddings.py) normalizes each input
 vector separately within each seed. It concatenates the three normalized
 vectors for a token and divides by the square root of three. The dot product
 of two such rows equals their mean cosine across seeds, matching
-`neighbors.py`. Each model gets an independent UMAP fit with 20 neighbors,
+`experiments/word2vec/neighbors.py`. Each model gets an independent UMAP fit with 20 neighbors,
 minimum distance 0.12 and random seed 42. The semantic test groups play no
 role in fitting the maps. Coordinates and axis directions are arbitrary.
 
@@ -223,8 +244,8 @@ To regenerate the map from the saved checkpoints, run
 
 ```bash
 source .venv/bin/activate
-python -m pip install -r requirements-umap.txt
-python visualize_embeddings.py
+python -m pip install -r requirements.txt
+python -m experiments.word2vec.visualize_embeddings
 ```
 
 The first run also caches coordinates and neighbor scores in
@@ -233,7 +254,7 @@ only when the checkpoints and tokenizer are unchanged. To explore the
 shorter runs, use a separate output path.
 
 ```bash
-python visualize_embeddings.py --out checkpoints/embeddings-2epochs --output embedding-map-2epochs.html
+python -m experiments.word2vec.visualize_embeddings --out checkpoints/embeddings-2epochs --output embedding-map-2epochs.html
 ```
 
 ### Experiment results on the RTX 5090
@@ -265,10 +286,10 @@ validation loss started increasing in epoch three.
 ### How to repeat the comparison
 
 ```bash
-python train_embeddings.py --out checkpoints/repeat
-python evaluate_embeddings.py --out checkpoints/repeat
-python train_embeddings.py --epochs 2 --out checkpoints/repeat-2epochs
-python evaluate_embeddings.py --out checkpoints/repeat-2epochs
+python -m experiments.word2vec.train_embeddings --out checkpoints/repeat
+python -m experiments.word2vec.evaluate_embeddings --out checkpoints/repeat
+python -m experiments.word2vec.train_embeddings --epochs 2 --out checkpoints/repeat-2epochs
+python -m experiments.word2vec.evaluate_embeddings --out checkpoints/repeat-2epochs
 ```
 
 The corpus split matches BPE training. The evaluation drops the rest of the
@@ -304,8 +325,8 @@ print(run["E"][2134])  # input vector for " Helsinki"
 Run the CPU demo and tests with the virtual environment active.
 
 ```bash
-python demo.py
-python demo.py --momentum 0.9
+python -m experiments.optimizer_demo.demo
+python -m experiments.optimizer_demo.demo --momentum 0.9
 python -m unittest -v
 ```
 
@@ -324,7 +345,7 @@ scores its gradient is the predicted probability minus 1 for the target,
 and the predicted probability for each other candidate. PyTorch calculates
 these derivatives in `loss.backward()`. Our `step()` decides how to use them.
 
-Open `optimizers.py` and follow `param -= lr * direction`.
+Open `llm/training/optimizers.py` and follow `param -= lr * direction`.
 The `-=` operator updates the model's parameter in place. For the first score,
 the arithmetic is `0 - 0.3 * (-2/3) = 0.2`. Updating under `torch.no_grad()`
 keeps the update itself out of the computation graph. Clear the gradients
@@ -351,10 +372,10 @@ and the [weight decay paper](https://arxiv.org/abs/1711.05101).
 ## 3. Train the Finnish Transformer
 
 ```bash
-python train.py --optimizer sgd --lr 0.03
-python train.py --optimizer momentum --lr 0.03
-python train.py --optimizer adamw
-python train.py --size 15m --steps 2 --batch 1
+python -m experiments.simple_transformer.train --optimizer sgd --lr 0.03
+python -m experiments.simple_transformer.train --optimizer momentum --lr 0.03
+python -m experiments.simple_transformer.train --optimizer adamw
+python -m experiments.simple_transformer.train --size 15m --steps 2 --batch 1
 ```
 
 All runs use seed 42. Each character, including ä, ö, spaces and newlines,
@@ -374,8 +395,8 @@ Choose a prompt made of characters in that file. With CUDA PyTorch installed
 you can run a short GPU check in your virtual environment.
 
 ```bash
-python train.py --device cuda --size 15m --steps 10 --batch 4
-python train.py --device cuda --size 15m --text data/local/suomi.txt --tokenizer finnish_bpe.json \
+python -m experiments.simple_transformer.train --device cuda --size 15m --steps 10 --batch 4
+python -m experiments.simple_transformer.train --device cuda --size 15m --text data/local/suomi.txt --tokenizer llm/tokenization/finnish_bpe.json \
     --prompt "Koira" --steps 1000 --batch 16 --save checkpoints/first.pt
 ```
 

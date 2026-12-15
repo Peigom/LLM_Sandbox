@@ -85,7 +85,7 @@ Once `best.pt` exists, try a Finnish prompt. Replace the quoted text to try anot
 
 ```bash
 cd ~/sandbox
-.venv/bin/python sample_epoch.py "Suomen pääkaupunki on" \
+.venv/bin/python -m llm.inference.sample_epoch "Suomen pääkaupunki on" \
     --checkpoint checkpoints/fin-120m-recovery/best.pt
 ```
 
@@ -93,7 +93,7 @@ cd ~/sandbox
 
 The launcher uses `--batch 32 --micro-batch 16` and enables expandable CUDA memory segments. It accumulates gradients across two forward and backward passes before clipping gradients and updating the weights once. Validation also processes up to 16 sequences at a time.
 
-You can reduce `--micro-batch` to 8 in `run_overnight.sh` if memory is still tight. Keep `--batch 32` when resuming this checkpoint.
+You can reduce `--micro-batch` to 8 in `llm/training/run_overnight.sh` if memory is still tight. Keep `--batch 32` when resuming this checkpoint.
 
 | Setting | Value |
 |---|---|

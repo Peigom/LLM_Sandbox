@@ -1,14 +1,13 @@
 """Compare nearest neighbors of a single Finnish BPE token in both models."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 import torch
 from torch.nn import functional as F
 
-from tokenizer import Tokenizer
+from experiments.word2vec import checkpoint_tokenizer
 
 
 def main():
@@ -18,10 +17,7 @@ def main():
     parser.add_argument("--top", type=int, default=5)
     args = parser.parse_args()
     settings = json.loads((args.out / "config.json").read_text())
-    path = Path(settings["tokenizer"])
-    if hashlib.sha256(path.read_bytes()).hexdigest() != settings["tokenizer_hash"]:
-        parser.error("Tokenizer has changed since training.")
-    tokenizer = Tokenizer.load(path)
+    tokenizer = checkpoint_tokenizer(settings)
     ids = tokenizer.encode(args.token)
     if len(ids) != 1:
         pieces = [tokenizer.vocab[i].decode(errors="backslashreplace") for i in ids]

@@ -5,8 +5,8 @@ import unittest
 import torch
 from torch.nn import functional as F
 
-from evaluate_embeddings import retrieval
-from train_embeddings import WordVectors, split_window, windows
+from experiments.word2vec.evaluate_embeddings import retrieval
+from experiments.word2vec.train_embeddings import WordVectors, split_window, windows
 
 
 class EmbeddingTests(unittest.TestCase):

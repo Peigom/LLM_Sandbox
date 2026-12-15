@@ -9,16 +9,17 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from encode_corpus import chunks, prepare_worker, encode_chunk
-from model import FinnishLM
-from tokenizer import Tokenizer
-from train import loss_for
-from train_epoch import backward_batch, batch_from_blocks, load_best, next_deadline, schedule
+from llm.preprocessing.encode_corpus import chunks, prepare_worker, encode_chunk
+from llm.model.model import FinnishLM
+from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, Tokenizer
+from llm.training.train_epoch import (
+    backward_batch, batch_from_blocks, load_best, loss_for, next_deadline, schedule,
+)
 
 
 class EpochTests(unittest.TestCase):
     def test_chunks_preserve_bytes_and_token_ids(self):
-        vocab = Path(__file__).with_name("finnish_bpe.json")
+        vocab = DEFAULT_TOKENIZER
         prepare_worker(vocab)
         tokenizer = Tokenizer.load(vocab)
         text = "Kylä  🦊\n\n  Tänään sataa.\r\nJäätynyt järvi."
@@ -78,7 +79,7 @@ class EpochTests(unittest.TestCase):
         self.assertAlmostEqual(lr(total), 0.00003)
 
     def test_best_checkpoint_keeps_data_position(self):
-        tok = Tokenizer.load(Path(__file__).with_name("finnish_bpe.json"))
+        tok = Tokenizer.load(DEFAULT_TOKENIZER)
         config = dict(model="tiny", context=64, batch=32, seed=42, vocabulary=len(tok.vocab),
                       corpus={"train_tokens": 123456}, steps=137640)
         model = torch.nn.Linear(2, 3)
