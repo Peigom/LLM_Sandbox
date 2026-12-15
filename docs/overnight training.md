@@ -2,6 +2,50 @@
 
 Open a terminal in **VS Code Remote SSH** on the Ubuntu computer with the RTX 5090. The launcher uses the project's Python virtual environment automatically.
 
+## Fresh 120M Transformer with QK normalization
+
+From the repository root, preview with `bash run_overnight.sh --stable --check`.
+Start or resume this separate run with
+
+```bash
+bash run_overnight.sh --stable
+sudo journalctl -fu fin-120m
+```
+
+Keep `--stable` on subsequent launches. Omitting it selects the old recovery
+run. The first launch starts with fresh weights and optimizer state in
+`checkpoints/transformer-120m-qknorm/`. Existing checkpoints without QK
+normalization remain available to the sampler. They cannot initialize this
+run through `--resume` or `--from-best`.
+
+The preset applies per-head RMSNorm to queries and keys after projection,
+before any rotary positions. It leaves values unchanged. It uses AdamW with
+weight decay 0.1 for matrices and 0 for biases and normalization scales,
+a 1,000-step warmup to 0.0001, and micro-batches of 8 for 32 sequences per
+update. The 06:50 pause and three-epoch schedule still apply.
+
+Validation probes run after 500 updates, every 1,000 steps and at epoch
+boundaries. Three consecutive probe losses more than 5% above the best
+trained checkpoint pause the run after saving. Inspect both logs before
+resuming a paused run.
+
+```bash
+tail -f checkpoints/transformer-120m-qknorm/metrics.jsonl
+tail -1 checkpoints/transformer-120m-qknorm/attention.jsonl | python -m json.tool
+```
+
+The metrics include the mean and maximum global gradient norm before
+clipping over the reporting interval. The attention log contains Q/K
+projection weight norms, mean attention entropy in nats, the fraction of
+head/query pairs assigning over 99% probability to a single key and the
+largest sampled logit. These diagnostics use up to 32 query positions on
+the first sequence of the fixed probe. Recurrent passes have repeated layer
+names. Gated delta layers use their own normalization and have no softmax
+attention to measure.
+
+The same flag combines with `--llama`, `--hybrid` and `--recurrent`, adding
+`-qknorm` to their respective output directories.
+
 ## Choose the model
 
 For the [larger models and recurrence](../README.md#larger-models-and-recurrence),

@@ -29,7 +29,8 @@ def main():
     iterations = saved.get("iterations") if args.iterations is None else args.iterations
     if iterations is not None and (iterations < 1 or architecture != "recurrent"):
         parser.error("--iterations needs a recurrent model and a positive count.")
-    model = build_model(architecture, len(tokenizer.vocab), saved["size"], iterations=iterations)
+    model = build_model(architecture, len(tokenizer.vocab), saved["size"], iterations=iterations,
+                        qk_norm=saved.get("qk_norm", False))
     model.load_state_dict(saved["model"])
     model.to(args.device)
     print(sample(model, tokenizer, args.prompt, args.length, args.seed, stop_at_eos=args.stop_at_eos))

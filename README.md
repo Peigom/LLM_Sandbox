@@ -26,6 +26,13 @@ trained checkpoint. The root `run_overnight.sh` forwards to
 .venv/bin/python -m unittest discover           # includes experiments
 ```
 
+## Start the 120M Transformer with QK normalization
+
+Use `bash run_overnight.sh --stable` to start or resume in
+`checkpoints/transformer-120m-qknorm/`. The plain launcher still selects
+the original recovery run. See the [stability settings and monitoring guide](docs/overnight%20training.md#fresh-120m-transformer-with-qk-normalization)
+before choosing a run.
+
 ## Llama-style Finnish decoder
 
 Choose `--architecture llama` in `llm.training.train_epoch` for a new model.

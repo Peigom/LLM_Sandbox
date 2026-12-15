@@ -20,6 +20,7 @@ from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, Tokenizer
 from llm.training.checkpoint import check_architecture, load_best, save_checkpoint, write_json
 from llm.training.optimizers import MyAdamW
 from llm.training.scheduler import schedule
+from llm.training.stability import collect_attention, next_bad_probes, summarize_attention
 
 
 def loss_for(model, inputs, targets):
@@ -74,16 +75,22 @@ def backward_batch(model, x, y, micro_batch):
 
 
 @torch.no_grad()
-def evaluate(model, tokens, blocks, positions, batch, check_stop):
+def evaluate(model, tokens, blocks, positions, batch, check_stop, diagnostics=None):
     model.eval()
     total = torch.zeros((), device=tokens.device, dtype=torch.float64)
     count = torch.zeros((), device=tokens.device, dtype=torch.long)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=tokens.is_cuda):
-        for chunk in blocks.split(batch):
+        for index, chunk in enumerate(blocks.split(batch)):
             check_stop()
             x, y = batch_from_blocks(tokens, chunk, positions)
             n = y.ne(-100).sum()
-            total += loss_for(model, x, y).double() * n
+            if index == 0 and diagnostics is not None:
+                with collect_attention(model) as rows:
+                    loss = loss_for(model, x, y)
+                diagnostics.extend(summarize_attention(model, rows))
+            else:
+                loss = loss_for(model, x, y)
+            total += loss.double() * n
             count += n
     model.train()
     return (total / count).item(), count.item()
@@ -139,10 +146,16 @@ def run(args):
     vocab = len(tokenizer.vocab)
     torch.manual_seed(args.seed)
     device = args.device
-    model = build_model(args.architecture, vocab, args.size, iterations=args.iterations).to(device)
+    model = build_model(args.architecture, vocab, args.size, iterations=args.iterations,
+                        qk_norm=args.qk_norm).to(device)
     if args.gradient_checkpointing:
         model.enable_gradient_checkpointing()
-    optimizer = MyAdamW(model.parameters(), lr=args.lr)
+    # Preserve the single optimizer group for legacy checkpoints.
+    params = model.parameters()
+    if args.qk_norm:
+        params = [{"params": [p for p in model.parameters() if p.ndim >= 2]},
+                  {"params": [p for p in model.parameters() if p.ndim < 2], "weight_decay": 0.0}]
+    optimizer = MyAdamW(params, lr=args.lr, weight_decay=args.weight_decay)
     width = model.context
     nblocks = math.ceil((info["train_tokens"] - 1) / width)
     per_epoch = math.ceil(nblocks / args.batch)
@@ -156,6 +169,8 @@ def run(args):
                   optimizer="MyAdamW", vocabulary=vocab, corpus=info,
                   device=torch.cuda.get_device_name() if device == "cuda" else "cpu",
                   torch=str(torch.__version__))
+    config.update(qk_norm=args.qk_norm, weight_decay=args.weight_decay,
+                  pause_threshold=args.pause_threshold)
     if args.iterations is not None:
         config["iterations"] = args.iterations
     step, completed, best, elapsed_before = 0, 0, float("inf"), 0.0
@@ -170,6 +185,9 @@ def run(args):
     elif args.resume:
         previous = json.loads((args.out / "config.json").read_text())
         previous.setdefault("architecture", "transformer")
+        previous.setdefault("qk_norm", False)
+        previous.setdefault("weight_decay", 0.01)
+        previous.setdefault("pause_threshold", 0.20)
         previous.setdefault("warmup", max(1, min(800, previous["steps"] // 20)))
         if "from_best" in previous:
             config.update(from_best=previous["from_best"], schedule_start=previous["schedule_start"])
@@ -226,8 +244,18 @@ def run(args):
         print(line, flush=True)
         return entry
 
+    def validate_probe():
+        diagnostics = []
+        score, count = evaluate(model, valid, probe, positions, args.micro_batch,
+                                check_stop, diagnostics)
+        if not math.isfinite(score):
+            raise FloatingPointError("Non-finite validation loss")
+        with (args.out / "attention.jsonl").open("a") as log:
+            print(json.dumps(dict(step=step, layers=diagnostics), allow_nan=False), file=log)
+        return score, count
+
     def weights(score):
-        state = dict(model=model.state_dict(), architecture=args.architecture,
+        state = dict(model=model.state_dict(), architecture=args.architecture, qk_norm=args.qk_norm,
                      size=args.size, step=step, steps=step,
                      tokenizer=tokenizer.to_dict(), validation=score)
         if args.iterations is not None:
@@ -256,7 +284,7 @@ def run(args):
     try:
         check_stop()
         if step == 0:
-            baseline, nv = evaluate(model, valid, probe, positions, args.micro_batch, check_stop)
+            baseline, nv = validate_probe()
             report(validation=baseline, validation_tokens=nv)
 
         for epoch in range(completed + 1, args.epochs + 1):
@@ -266,6 +294,8 @@ def run(args):
                 order = torch.randperm(nblocks, generator=rng, device=device)
 
             interval_loss = torch.zeros((), device=device)
+            grad_sum = torch.zeros((), device=device)
+            grad_max = torch.zeros((), device=device)
             interval_start = time.monotonic()
             last = step
             while step < epoch * per_epoch:
@@ -273,10 +303,13 @@ def run(args):
                 offset = (step % per_epoch) * args.batch
                 x, y = batch_from_blocks(train, order[offset:offset + args.batch], positions)
                 lr = schedule(step + 1 - start, steps - start, args.lr, warmup)
-                optimizer.param_groups[0]["lr"] = lr
+                for group in optimizer.param_groups:
+                    group["lr"] = lr
                 optimizer.zero_grad(set_to_none=True)
                 loss = backward_batch(model, x, y, args.micro_batch)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
+                grad = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
+                grad_sum += grad
+                grad_max = torch.maximum(grad_max, grad)
                 optimizer.step()
                 step += 1
                 interval_loss += loss
@@ -287,21 +320,25 @@ def run(args):
                     avg = interval_loss.item() / (step - last)
                     processed = token_count(step) - token_count(last)
                     speed = processed / (time.monotonic() - interval_start)
-                    stats = dict(train=avg, lr=lr, tokens_per_second=round(speed))
+                    stats = dict(train=avg, lr=lr, tokens_per_second=round(speed),
+                                 grad_norm_mean=grad_sum.item() / (step - last),
+                                 grad_norm_max=grad_max.item())
                     if checkpoint:
-                        score, nv = evaluate(model, valid, probe, positions, args.micro_batch, check_stop)
+                        score, nv = validate_probe()
                         stats.update(validation=score, validation_tokens=nv)
                         improved = score < best
                         best = min(best, score)
-                        if start:
-                            bad_probes = bad_probes + 1 if score > best * 1.2 else 0
-                            stats["bad_probes"] = bad_probes
+                        if args.qk_norm or start:
+                            bad_probes = next_bad_probes(score, best, bad_probes, args.pause_threshold)
+                            stats.update(bad_probes=bad_probes, best_probe=best)
                         save_latest(score, improved=improved)
                     report(**stats)
                     if checkpoint and bad_probes >= 3:
-                        report(paused="Three validation losses over 120% of best")
+                        report(paused=f"Three validation losses more than {args.pause_threshold:.1%} above best")
                         return
                     interval_loss.zero_()
+                    grad_sum.zero_()
+                    grad_max.zero_()
                     last = step
                     interval_start = time.monotonic()
 
@@ -346,6 +383,11 @@ if __name__ == "__main__":
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--micro-batch", type=int,
                         help="Sequences per pass (1 for 300m/500m, otherwise --batch)")
+    parser.add_argument("--qk-norm", action="store_true",
+                        help="Apply per-head RMSNorm to queries and keys in full attention")
+    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--pause-threshold", type=float,
+                        help="Fraction above best probe for three consecutive probes (QK or recovery)")
     parser.add_argument("--lr", type=float, default=0.0006)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--save-every", type=int, default=2500)
@@ -354,6 +396,12 @@ if __name__ == "__main__":
     mode.add_argument("--from-best", type=Path,
                       help="Start a new output directory at the saved step with a fresh optimizer")
     args = parser.parse_args()
+    if args.pause_threshold is None:
+        args.pause_threshold = 0.05 if args.qk_norm else 0.20
+    if not math.isfinite(args.weight_decay) or args.weight_decay < 0:
+        parser.error("--weight-decay must be finite and nonnegative.")
+    if not math.isfinite(args.pause_threshold) or args.pause_threshold <= 0:
+        parser.error("--pause-threshold must be finite and positive.")
     large = args.size in ("300m", "500m")
     if args.gradient_checkpointing is None:
         args.gradient_checkpointing = large
@@ -367,7 +415,9 @@ if __name__ == "__main__":
         name = f"{args.architecture}-{args.size}"
         if args.iterations is not None:
             name += f"-x{args.iterations}"
-        args.out = (Path("checkpoints") / name if args.architecture != "transformer"
+        if args.qk_norm:
+            name += "-qknorm"
+        args.out = (Path("checkpoints") / name if args.architecture != "transformer" or args.qk_norm
                     else Path("checkpoints/fin-18m-epoch1"))
     if args.stop_at is not None:
         try:

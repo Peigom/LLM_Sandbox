@@ -3,6 +3,7 @@
 from .llama import LlamaLM, SIZES as LLAMA_SIZES
 from .model import FinnishLM, SIZES as ORIGINAL_SIZES
 from .hybrid import HybridLM
+from .layers.qk_norm import QueryKey
 from .recurrent import RecurrentLM
 
 ARCHITECTURES = {
@@ -11,7 +12,7 @@ ARCHITECTURES = {
 }
 
 
-def build_model(architecture, vocab_size, size, *, iterations=None):
+def build_model(architecture, vocab_size, size, *, iterations=None, qk_norm=False):
     if architecture not in ARCHITECTURES:
         raise ValueError(f"Unknown architecture: {architecture}")
     sizes = ORIGINAL_SIZES if architecture == "transformer" else LLAMA_SIZES
@@ -20,5 +21,11 @@ def build_model(architecture, vocab_size, size, *, iterations=None):
     if iterations is not None:
         if architecture != "recurrent":
             raise ValueError("Only the recurrent decoder supports iterations")
-        return RecurrentLM(vocab_size, size, iterations)
-    return ARCHITECTURES[architecture](vocab_size, size)
+        model = RecurrentLM(vocab_size, size, iterations)
+    else:
+        model = ARCHITECTURES[architecture](vocab_size, size)
+    if qk_norm:
+        for module in model.modules():
+            if isinstance(module, QueryKey):
+                module.enable_norm()
+    return model

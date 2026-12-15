@@ -4,6 +4,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .layers.qk_norm import QueryKey
+
 
 # context length, embedding width, attention heads, blocks, feed-forward width
 SIZES = {
@@ -17,6 +19,7 @@ class Block(nn.Module):
     def __init__(self, width, heads, hidden):
         super().__init__()
         self.heads = heads
+        self.query_key = QueryKey(width // heads)
         self.norm1 = nn.LayerNorm(width)
         self.qkv = nn.Linear(width, 3 * width)
         self.project = nn.Linear(width, width)
@@ -28,6 +31,7 @@ class Block(nn.Module):
         # Split each token into query, key and value vectors for each head.
         qkv = self.qkv(self.norm1(x)).view(batch, time, 3, self.heads, width // self.heads)
         q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
+        q, k = self.query_key(q, k)
         # Position i may only see positions 0 through i.
         attended = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         attended = attended.transpose(1, 2).reshape(batch, time, width)
