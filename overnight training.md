@@ -87,7 +87,9 @@ cd ~/sandbox
 
 ## Run settings
 
-The estimated runtime on the RTX 5090 is **8 hours to 8 hours 20 minutes**. The 06:50 cutoff can leave a late start unfinished.
+The launcher uses `--batch 32 --micro-batch 16` and enables expandable CUDA memory segments. It accumulates gradients across two forward and backward passes before clipping gradients and updating the weights once. Validation also processes up to 16 sequences at a time.
+
+You can reduce `--micro-batch` to 8 in `run_overnight.sh` if memory is still tight. Keep `--batch 32` when resuming this checkpoint.
 
 | Setting | Value |
 |---|---|

@@ -49,6 +49,7 @@ for model outputs, keeping the previous 18M experiment separate.
 
 - 120,485,376 parameters, 16 layers, 12 heads, width 768 and MLP width 3,072.
 - Three reshuffled passes with 32 sequences of 1,024 tokens per batch.
+  Each update accumulates gradients from two micro-batches of 16.
   The current corpus gives 45,880 updates per epoch and 137,640 in total.
 - BF16 autocast, FP32 parameters, MyAdamW, gradient norm clipped at 1.
   Warm up for 2,000 updates to 0.0003, then decay to 0.00003 with one

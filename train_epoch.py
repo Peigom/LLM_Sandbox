@@ -51,6 +51,21 @@ def batch_from_blocks(data, blocks, positions):
     return rows[:, :-1], targets
 
 
+def backward_batch(model, x, y, micro_batch):
+    """Accumulate one update, weighting each unmasked target equally."""
+    count = y.ne(-100).sum()
+    total = torch.zeros((), device=y.device)
+    for inputs, targets in zip(x.split(micro_batch), y.split(micro_batch)):
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=x.is_cuda):
+            scores = model(inputs)
+            loss = F.cross_entropy(scores.flatten(0, 1), targets.reshape(-1),
+                                   reduction="sum") / count
+            del scores
+        loss.backward()
+        total += loss.detach()
+    return total
+
+
 def schedule(step, total, peak, warmup=None):
     """Linear warmup followed by cosine decay to 10% of the peak rate."""
     if warmup is None:
@@ -189,7 +204,8 @@ def run(args):
         else:
             print("No checkpoint yet. Restarting at step 0.", flush=True)
 
-    print(json.dumps(config), flush=True)
+    # Micro-batching can change on resume without changing the update schedule.
+    print(json.dumps(dict(config, micro_batch=args.micro_batch)), flush=True)
     train = load_tokens(args.data, "train", info, vocab)
     valid = load_tokens(args.data, "valid", info, vocab)
     positions = torch.arange(width + 1, device="cuda")
@@ -231,7 +247,7 @@ def run(args):
     try:
         check_stop()
         if step == 0:
-            baseline, nv = evaluate(model, valid, probe, positions, args.batch, check_stop)
+            baseline, nv = evaluate(model, valid, probe, positions, args.micro_batch, check_stop)
             report(validation=baseline, validation_tokens=nv)
 
         for epoch in range(completed + 1, args.epochs + 1):
@@ -250,13 +266,11 @@ def run(args):
                 lr = schedule(step + 1, steps, args.lr, warmup)
                 optimizer.param_groups[0]["lr"] = lr
                 optimizer.zero_grad(set_to_none=True)
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    loss = loss_for(model, x, y)
-                loss.backward()
+                loss = backward_batch(model, x, y, args.micro_batch)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
                 optimizer.step()
                 step += 1
-                interval_loss += loss.detach()
+                interval_loss += loss
 
                 checkpoint = step == epoch * per_epoch or step % args.save_every == 0 or step == 500
                 if checkpoint or step % 500 == 0 or step == 50:
@@ -265,7 +279,7 @@ def run(args):
                     speed = processed / (time.monotonic() - interval_start)
                     stats = dict(train=avg, lr=lr, tokens_per_second=round(speed))
                     if checkpoint:
-                        score, nv = evaluate(model, valid, probe, positions, args.batch, check_stop)
+                        score, nv = evaluate(model, valid, probe, positions, args.micro_batch, check_stop)
                         stats.update(validation=score, validation_tokens=nv)
                         if score < best:
                             best = score
@@ -277,7 +291,7 @@ def run(args):
                     interval_start = time.monotonic()
 
             # Resume here if interrupted after training but before validation finished.
-            full, count = evaluate(model, valid, dev_order, positions, args.batch, check_stop)
+            full, count = evaluate(model, valid, dev_order, positions, args.micro_batch, check_stop)
             assert count == len(valid) - 1
             samples = []
             for prompt in ["Suomen pääkaupunki on", "Aamulla metsässä", "Kun koira", "Tänään on"]:
@@ -309,6 +323,8 @@ if __name__ == "__main__":
     parser.add_argument("--tokenizer", type=Path, default=Path("finnish_bpe.json"))
     parser.add_argument("--out", type=Path, default=Path("checkpoints/fin-18m-epoch1"))
     parser.add_argument("--batch", type=int, default=128)
+    parser.add_argument("--micro-batch", type=int,
+                        help="Sequences per forward pass (defaults to --batch)")
     parser.add_argument("--lr", type=float, default=0.0006)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--save-every", type=int, default=2500)
@@ -323,6 +339,10 @@ if __name__ == "__main__":
         parser.error("Use positive --epochs and --warmup values.")
     if args.batch < 1 or args.save_every < 1 or args.lr <= 0:
         parser.error("Use positive --batch, --lr and --save-every values.")
+    if args.micro_batch is None:
+        args.micro_batch = args.batch
+    if not 1 <= args.micro_batch <= args.batch:
+        parser.error("--micro-batch must be between 1 and --batch.")
     if (args.out.exists() and not args.resume) or (args.out / "result.json").exists():
         parser.error("Choose a new --out or resume an interrupted run with --resume.")
     run(args)

@@ -20,7 +20,7 @@ for file in .venv/bin/python train_epoch.py finnish_bpe.json data/local/fin-bpe8
     fi
 done
 
-args=(--size 120m --epochs 3 --batch 32 --lr 0.0003 --warmup 2000
+args=(--size 120m --epochs 3 --batch 32 --micro-batch 16 --lr 0.0003 --warmup 2000
       --save-every 2500 --out "$out" --stop-at 06:50)
 if [[ -f $out/result.json ]]; then
     echo "Training already finished. See $out/result.json"
@@ -39,6 +39,7 @@ launch=(sudo /usr/bin/systemd-run --unit="$unit" --collect --service-type=exec
         /usr/bin/systemd-inhibit --what=sleep:idle --mode=block --why="Finnish LM training"
         /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups
         --reset-env --no-new-privs /usr/bin/env TZ=Europe/Helsinki
+        PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
         "$PWD/.venv/bin/python" -u train_epoch.py "${args[@]}")
 
 if [[ ${1:-} == --check ]]; then

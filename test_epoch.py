@@ -11,7 +11,8 @@ import torch
 from encode_corpus import chunks, prepare_worker, encode_chunk
 from model import FinnishLM
 from tokenizer import Tokenizer
-from train_epoch import batch_from_blocks, next_deadline, schedule
+from train import loss_for
+from train_epoch import backward_batch, batch_from_blocks, next_deadline, schedule
 
 
 class EpochTests(unittest.TestCase):
@@ -37,6 +38,21 @@ class EpochTests(unittest.TestCase):
             real = y != -100
             torch.testing.assert_close(y[real], x[real] + 1)
             self.assertEqual(y[real].sort().values.tolist(), list(range(1, size)))
+
+    def test_micro_batches_match_full_loss_and_gradients(self):
+        model = torch.nn.Embedding(23, 23)
+        x, y = batch_from_blocks(torch.arange(18), torch.tensor([2, 4, 0, 3, 1]),
+                                 torch.arange(5))
+        expected = loss_for(model, x, y)
+        expected.backward()
+        gradient = model.weight.grad.clone()
+        for size in (1, 2, 5, 16):
+            with self.subTest(micro_batch=size):
+                model.zero_grad()
+                actual = backward_batch(model, x, y, size)
+                self.assertFalse(actual.requires_grad)
+                torch.testing.assert_close(actual, expected.detach())
+                torch.testing.assert_close(model.weight.grad, gradient)
 
     def test_warmup_and_decay(self):
         self.assertAlmostEqual(schedule(1, 20000, 1), 1 / 800)
