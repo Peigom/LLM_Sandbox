@@ -17,8 +17,7 @@ bash run_overnight.sh          # start or resume
 sudo journalctl -fu fin-120m
 ```
 
-Wait for a line with `"step": 0` and a validation loss, or an increasing
-step after a resume. Press Ctrl+C to exit the log viewer. You can then
+Look for `Starting from` or `Resuming after step`, then an increasing step number. Press Ctrl+C to exit the log viewer. You can then
 disconnect SSH, close VS Code or shut down the client computer.
 
 The launcher asks for sudo to start a temporary system service and
@@ -30,7 +29,7 @@ It does not restart automatically on reboot.
 ```bash
 # After reconnecting
 cd ~/sandbox
-tail -f checkpoints/fin-120m/metrics.jsonl
+tail -f checkpoints/fin-120m-recovery/metrics.jsonl
 # For startup errors or an exit message
 sudo journalctl -u fin-120m -n 30 --no-pager
 # To pause training and save, only when you want to stop
@@ -43,8 +42,8 @@ It restores the optimizer, update number and shuffle position. Interrupted
 full validation restarts from the beginning of that validation split.
 A completed run has a `result.json` and the launcher leaves it alone.
 
-This run starts with fresh weights and reuses the 8,192-token Finnish BPE
-and the encoded corpus below. It writes only to `checkpoints/fin-120m/`
+The first launch loads `checkpoints/fin-120m/best.pt` at step 30,000 with a fresh
+optimizer and continues the original data order. It writes only to `checkpoints/fin-120m-recovery/`
 for model outputs, keeping the previous 18M experiment separate.
 
 - 120,485,376 parameters, 16 layers, 12 heads, width 768 and MLP width 3,072.
@@ -52,9 +51,10 @@ for model outputs, keeping the previous 18M experiment separate.
   Each update accumulates gradients from two micro-batches of 16.
   The current corpus gives 45,880 updates per epoch and 137,640 in total.
 - BF16 autocast, FP32 parameters, MyAdamW, gradient norm clipped at 1.
-  Warm up for 2,000 updates to 0.0003, then decay to 0.00003 with one
-  cosine schedule across all three epochs.
-- Checkpoint at step 500, every 2,500 updates and each epoch boundary.
+  Warm up for 1,000 updates to 0.0001, then decay to 0.00001 by step 137,640.
+- Checkpoint at step 30,500, every 2,500 updates and each epoch boundary.
+  Keep numbered snapshots every 10,000 updates. Pause after three consecutive
+  validation probes more than 20% above the best loss.
   `best.pt` tracks the lowest loss on a fixed validation sample.
   `latest.pt` includes the optimizer. `final.pt` is the completed model.
 - `metrics.jsonl` records loss, speed, learning rate and GPU temperature.
@@ -62,7 +62,7 @@ for model outputs, keeping the previous 18M experiment separate.
   four Finnish generations (`samples-1.json`, etc.).
 
 ```bash
-.venv/bin/python sample_epoch.py "Aamulla metsässä" --checkpoint checkpoints/fin-120m/best.pt
+.venv/bin/python sample_epoch.py "Aamulla metsässä" --checkpoint checkpoints/fin-120m-recovery/best.pt
 ```
 
 ## One epoch on the large Finnish corpus

@@ -2,7 +2,8 @@
 # Run as your regular user in a terminal on the GPU host.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-out=checkpoints/fin-120m
+source_best=checkpoints/fin-120m/best.pt
+out=checkpoints/fin-120m-recovery
 unit=fin-120m
 
 if (( $# > 1 )) || [[ $# == 1 && $1 != --check ]]; then
@@ -20,7 +21,7 @@ for file in .venv/bin/python train_epoch.py finnish_bpe.json data/local/fin-bpe8
     fi
 done
 
-args=(--size 120m --epochs 3 --batch 32 --micro-batch 16 --lr 0.0003 --warmup 2000
+args=(--size 120m --epochs 3 --batch 32 --micro-batch 16 --lr 0.0001 --warmup 1000
       --save-every 2500 --out "$out" --stop-at 06:50)
 if [[ -f $out/result.json ]]; then
     echo "Training already finished. See $out/result.json"
@@ -29,6 +30,11 @@ elif [[ -f $out/config.json ]]; then
     args+=(--resume)
 elif [[ -e $out ]]; then
     echo "Unexpected output directory $out without config.json. Check its contents." >&2
+    exit 1
+elif [[ -r $source_best && -r ${source_best%/*}/config.json ]]; then
+    args+=(--from-best "$source_best")
+else
+    echo "Missing $source_best or its config.json" >&2
     exit 1
 fi
 

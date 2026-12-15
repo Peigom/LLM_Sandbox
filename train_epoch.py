@@ -121,6 +121,22 @@ def save_checkpoint(path, contents):
     tmp.replace(path)
 
 
+def load_best(path, model, tokenizer, config):
+    """Keep the original data position but discard any optimizer history."""
+    source = json.loads(path.with_name("config.json").read_text())
+    for key in ("model", "context", "batch", "seed", "vocabulary", "corpus"):
+        if source[key] != config[key]:
+            raise ValueError(f"Source checkpoint mismatch for {key}")
+    saved = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    if saved["size"] != config["model"] or saved["tokenizer"] != tokenizer.to_dict():
+        raise ValueError("Source model or tokenizer mismatch")
+    step, score = saved["step"], saved["validation"]
+    if not 0 < step < config["steps"] or score is None or not math.isfinite(score):
+        raise ValueError("Expected a validated checkpoint with training steps remaining")
+    model.load_state_dict(saved["model"])
+    return step, score
+
+
 def gpu_temperature():
     try:
         value = subprocess.check_output(
@@ -177,8 +193,6 @@ def run(args):
     per_epoch = math.ceil(nblocks / args.batch)
     steps = per_epoch * args.epochs
     warmup = args.warmup if args.warmup is not None else max(1, min(800, steps // 20))
-    if warmup > steps:
-        raise ValueError("Warmup exceeds total steps")
     config = dict(model=args.size, parameters=sum(p.numel() for p in model.parameters()),
                   epochs=args.epochs, context=width, batch=args.batch, steps=steps,
                   peak_lr=args.lr, warmup=warmup, seed=args.seed, precision="bf16",
@@ -186,9 +200,18 @@ def run(args):
                   device=torch.cuda.get_device_name(), torch=str(torch.__version__))
     step, completed, best, elapsed_before = 0, 0, float("inf"), 0.0
     latest = args.out / "latest.pt"
-    if args.resume:
+    bad_probes = 0
+    if args.from_best:
+        step, best = load_best(args.from_best, model, tokenizer, config)
+        completed = step // per_epoch
+        config.update(from_best=str(args.from_best), schedule_start=step)
+        print(f"Starting from {args.from_best} at step {step}/{steps} with fresh optimizer",
+              flush=True)
+    elif args.resume:
         previous = json.loads((args.out / "config.json").read_text())
         previous.setdefault("warmup", max(1, min(800, previous["steps"] // 20)))
+        if "from_best" in previous:
+            config.update(from_best=previous["from_best"], schedule_start=previous["schedule_start"])
         if previous != config:
             raise ValueError("Resume configuration mismatch")
         if latest.exists():
@@ -197,12 +220,17 @@ def run(args):
             optimizer.load_state_dict(saved["optimizer"])
             step, best, elapsed_before = saved["step"], saved["best"], saved["seconds"]
             completed = saved.get("completed_epochs", 0)
+            bad_probes = saved.get("bad_probes", 0)
             del saved
             print(f"Resuming after step {step}/{steps}", flush=True)
-        elif (args.out / "best.pt").exists():
+        elif "from_best" in config or (args.out / "best.pt").exists():
             raise ValueError("Missing latest.pt with optimizer state")
         else:
             print("No checkpoint yet. Restarting at step 0.", flush=True)
+
+    start = config.get("schedule_start", 0)
+    if warmup > steps - start:
+        raise ValueError("Warmup exceeds remaining steps")
 
     # Micro-batching can change on resume without changing the update schedule.
     print(json.dumps(dict(config, micro_batch=args.micro_batch)), flush=True)
@@ -211,7 +239,6 @@ def run(args):
     positions = torch.arange(width + 1, device="cuda")
     if not args.resume:
         args.out.mkdir(parents=True)
-        write_json(args.out / "config.json", config)
 
     # Keep the original first-epoch permutation and fixed validation probe.
     rng = torch.Generator(device="cuda").manual_seed(args.seed)
@@ -239,9 +266,23 @@ def run(args):
         return dict(model=model.state_dict(), size=args.size, step=step, steps=step,
                     tokenizer=tokenizer.to_dict(), validation=score)
 
-    def save_latest(score=None):
+    def save_latest(score=None, *, improved=False):
         save_checkpoint(latest, dict(**weights(score), optimizer=optimizer.state_dict(),
-                                     best=best, seconds=elapsed(), completed_epochs=completed))
+                                     best=best, seconds=elapsed(), completed_epochs=completed,
+                                     bad_probes=bad_probes))
+        # latest.pt is replaced atomically, so links keep the old contents.
+        if improved:
+            tmp = args.out / "best.link"
+            tmp.unlink(missing_ok=True)
+            tmp.hardlink_to(latest)
+            tmp.replace(args.out / "best.pt")
+        if score is not None and step % 10000 == 0:
+            (args.out / f"step-{step}.pt").hardlink_to(latest)
+
+    if not args.resume:
+        if args.from_best:
+            save_latest(best, improved=True)
+        write_json(args.out / "config.json", config)
 
     epoch = completed + 1
     try:
@@ -263,7 +304,7 @@ def run(args):
                 check_stop()
                 offset = (step % per_epoch) * args.batch
                 x, y = batch_from_blocks(train, order[offset:offset + args.batch], positions)
-                lr = schedule(step + 1, steps, args.lr, warmup)
+                lr = schedule(step + 1 - start, steps - start, args.lr, warmup)
                 optimizer.param_groups[0]["lr"] = lr
                 optimizer.zero_grad(set_to_none=True)
                 loss = backward_batch(model, x, y, args.micro_batch)
@@ -272,8 +313,9 @@ def run(args):
                 step += 1
                 interval_loss += loss
 
-                checkpoint = step == epoch * per_epoch or step % args.save_every == 0 or step == 500
-                if checkpoint or step % 500 == 0 or step == 50:
+                checkpoint = (step == epoch * per_epoch or step % args.save_every == 0
+                              or step % 10000 == 0 or step == start + 500)
+                if checkpoint or step % 500 == 0 or step == start + 50:
                     avg = interval_loss.item() / (step - last)
                     processed = token_count(step) - token_count(last)
                     speed = processed / (time.monotonic() - interval_start)
@@ -281,11 +323,16 @@ def run(args):
                     if checkpoint:
                         score, nv = evaluate(model, valid, probe, positions, args.micro_batch, check_stop)
                         stats.update(validation=score, validation_tokens=nv)
-                        if score < best:
-                            best = score
-                            save_checkpoint(args.out / "best.pt", weights(score))
-                        save_latest(score)
+                        improved = score < best
+                        best = min(best, score)
+                        if start:
+                            bad_probes = bad_probes + 1 if score > best * 1.2 else 0
+                            stats["bad_probes"] = bad_probes
+                        save_latest(score, improved=improved)
                     report(**stats)
+                    if checkpoint and bad_probes >= 3:
+                        report(paused="Three validation losses over 120% of best")
+                        return
                     interval_loss.zero_()
                     last = step
                     interval_start = time.monotonic()
@@ -328,7 +375,10 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=0.0006)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--save-every", type=int, default=2500)
-    parser.add_argument("--resume", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--from-best", type=Path,
+                      help="Start a new output directory at the saved step with a fresh optimizer")
     args = parser.parse_args()
     if args.stop_at is not None:
         try:

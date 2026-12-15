@@ -1,6 +1,7 @@
 """Verify token boundaries and one-pass coverage without using a GPU."""
 
 from datetime import datetime
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ from encode_corpus import chunks, prepare_worker, encode_chunk
 from model import FinnishLM
 from tokenizer import Tokenizer
 from train import loss_for
-from train_epoch import backward_batch, batch_from_blocks, next_deadline, schedule
+from train_epoch import backward_batch, batch_from_blocks, load_best, next_deadline, schedule
 
 
 class EpochTests(unittest.TestCase):
@@ -75,6 +76,25 @@ class EpochTests(unittest.TestCase):
         self.assertAlmostEqual(lr(2000), 0.0003)
         self.assertLess(lr(45881), lr(45880))
         self.assertAlmostEqual(lr(total), 0.00003)
+
+    def test_best_checkpoint_keeps_data_position(self):
+        tok = Tokenizer.load(Path(__file__).with_name("finnish_bpe.json"))
+        config = dict(model="tiny", context=64, batch=32, seed=42, vocabulary=len(tok.vocab),
+                      corpus={"train_tokens": 123456}, steps=137640)
+        model = torch.nn.Linear(2, 3)
+        original = model.weight.detach().clone()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "best.pt"
+            path.with_name("config.json").write_text(json.dumps(config))
+            torch.save(dict(model=model.state_dict(), tokenizer=tok.to_dict(), size="tiny",
+                            step=30000, validation=2.965), path)
+            model.reset_parameters()
+            self.assertEqual(load_best(path, model, tok, config), (30000, 2.965))
+            torch.testing.assert_close(model.weight, original)
+            with self.assertRaisesRegex(ValueError, "batch"):
+                load_best(path, model, tok, dict(config, batch=16))
+            with self.assertRaisesRegex(ValueError, "remaining"):
+                load_best(path, model, tok, dict(config, steps=30000))
 
     def test_deadline_across_midnight(self):
         expected = datetime(2026, 12, 15, 6, 50)

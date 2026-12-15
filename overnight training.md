@@ -4,6 +4,10 @@ Open a terminal in **VS Code Remote SSH** on the Ubuntu computer with the RTX 50
 
 ## Start or resume training
 
+The first launch loads `checkpoints/fin-120m/best.pt` at step 30,000 with a fresh optimizer. It continues the same epoch and data order. Subsequent launches restore the recovery run’s `latest.pt`, including optimizer state and learning rate progress. The original run stays untouched.
+
+Training also pauses after three consecutive validation probes more than 20% above the best loss. Check the metrics before resuming after this pause.
+
 ```bash
 cd ~/sandbox && bash run_overnight.sh
 ```
@@ -22,7 +26,7 @@ cd ~/sandbox && bash run_overnight.sh --check
 sudo journalctl -fu fin-120m
 ```
 
-Look for the initial validation loss at step 0, then an increasing step number. On resume, look for `Resuming after step` followed by progress.
+Look for `Starting from` at step 30,000 or `Resuming after step`, then an increasing step number.
 
 Press **Ctrl+C** to exit the log viewer. You can now disconnect SSH, close VS Code or turn off the client computer. **Keep the GPU computer powered on.** The service runs independently of SSH. It does not restart automatically after a reboot.
 
@@ -32,7 +36,7 @@ Follow the training metrics, including loss, tokens per second and GPU temperatu
 
 ```bash
 cd ~/sandbox
-tail -f checkpoints/fin-120m/metrics.jsonl
+tail -f checkpoints/fin-120m-recovery/metrics.jsonl
 ```
 
 Watch GPU usage in a second terminal.
@@ -69,8 +73,8 @@ After all three epochs finish, view the final validation loss, perplexity and ge
 
 ```bash
 cd ~/sandbox
-cat checkpoints/fin-120m/result.json
-cat checkpoints/fin-120m/samples.json
+cat checkpoints/fin-120m-recovery/result.json
+cat checkpoints/fin-120m-recovery/samples.json
 ```
 
 You can also read the first epoch's results in `epoch-1.json` and `samples-1.json` in the same folder. Later epochs use the corresponding epoch number.
@@ -82,7 +86,7 @@ Once `best.pt` exists, try a Finnish prompt. Replace the quoted text to try anot
 ```bash
 cd ~/sandbox
 .venv/bin/python sample_epoch.py "Suomen pääkaupunki on" \
-    --checkpoint checkpoints/fin-120m/best.pt
+    --checkpoint checkpoints/fin-120m-recovery/best.pt
 ```
 
 ## Run settings
@@ -99,16 +103,17 @@ You can reduce `--micro-batch` to 8 in `run_overnight.sh` if memory is still tig
 | Batch | 32 sequences of 1,024 tokens |
 | Training | 3 reshuffled epochs, 137,640 updates, about 4.51 billion tokens |
 | Optimizer | MyAdamW with gradient norm clipped at 1 |
-| Learning rate | 2,000 warmup steps to 0.0003, then cosine decay to 0.00003 |
+| Learning rate | 1,000 warmup steps to 0.0001, then cosine decay to 0.00001 |
 | Precision | BF16 autocast with FP32 weights |
-| Checkpoints | Step 500, every 2,500 steps and each epoch boundary |
+| Checkpoints | Step 30,500, every 2,500 steps and each epoch boundary |
 | Evaluation | Full validation and four Finnish samples after each epoch |
 
-All outputs go to `checkpoints/fin-120m/`. The previous 18M model stays in its own folder.
+All outputs go to `checkpoints/fin-120m-recovery/`. The previous 18M model stays in its own folder.
 
 | File | Purpose |
 |---|---|
-| `best.pt` | Model with the lowest loss on the fixed validation sample |
+| `best.pt` | Best probe weights and optimizer state |
+| `step-N.pt` | Full snapshot every 10,000 steps, starting at 30,000 |
 | `latest.pt` | Model and optimizer state for resuming training |
 | `final.pt` | Model after the last epoch |
 | `metrics.jsonl` | Progress and performance log |
