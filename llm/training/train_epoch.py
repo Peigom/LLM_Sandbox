@@ -1,6 +1,7 @@
 """Train a Finnish decoder over reshuffled passes through a pretokenized Finnish corpus."""
 
 import argparse
+import gc
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -234,6 +235,26 @@ def run(args):
     def elapsed():
         return elapsed_before + time.monotonic() - started
 
+    def log_memory(phase, **extra):
+        if device != "cuda":
+            return
+        stats = torch.cuda.memory_stats()
+        free, capacity = torch.cuda.mem_get_info()
+        allocated = stats["allocated_bytes.all.current"]
+        reserved = stats["reserved_bytes.all.current"]
+        entry = dict(step=step, seconds=round(elapsed(), 2), phase=phase,
+                     allocated_bytes=allocated, reserved_bytes=reserved,
+                     unused_reserved_bytes=reserved - allocated,
+                     peak_allocated_bytes=stats["allocated_bytes.all.peak"],
+                     live_allocations=stats["allocation.all.current"],
+                     allocation_retries=stats["num_alloc_retries"],
+                     device_free_bytes=free, outside_allocator_bytes=capacity - free - reserved,
+                     **extra)
+        line = json.dumps(entry)
+        with (args.out / "memory.jsonl").open("a") as log:
+            print(line, file=log)
+        print(line, flush=True)
+
     def report(**values):
         entry = dict(epoch=epoch, step=step, steps=steps, tokens=token_count(step),
                      seconds=round(elapsed(), 2),
@@ -281,9 +302,13 @@ def run(args):
         write_json(args.out / "config.json", config)
 
     epoch = completed + 1
+    resume_step = step
+    phase = "startup"
     try:
+        log_memory(phase)
         check_stop()
         if step == 0:
+            phase = "baseline"
             baseline, nv = validate_probe()
             report(validation=baseline, validation_tokens=nv)
 
@@ -299,6 +324,7 @@ def run(args):
             interval_start = time.monotonic()
             last = step
             while step < epoch * per_epoch:
+                phase = "batch"
                 check_stop()
                 offset = (step % per_epoch) * args.batch
                 x, y = batch_from_blocks(train, order[offset:offset + args.batch], positions)
@@ -306,13 +332,17 @@ def run(args):
                 for group in optimizer.param_groups:
                     group["lr"] = lr
                 optimizer.zero_grad(set_to_none=True)
+                phase = "forward_backward"
                 loss = backward_batch(model, x, y, args.micro_batch)
+                phase = "optimizer"
                 grad = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
                 grad_sum += grad
                 grad_max = torch.maximum(grad_max, grad)
                 optimizer.step()
                 step += 1
                 interval_loss += loss
+                if step == resume_step + 1 or step % 100 == 0:
+                    log_memory("after_update")
 
                 checkpoint = (step == epoch * per_epoch or step % args.save_every == 0
                               or step % 10000 == 0 or step == start + 500)
@@ -324,14 +354,22 @@ def run(args):
                                  grad_norm_mean=grad_sum.item() / (step - last),
                                  grad_norm_max=grad_max.item())
                     if checkpoint:
+                        phase = "validation"
+                        log_memory("before_validation")
                         score, nv = validate_probe()
+                        log_memory("after_validation")
                         stats.update(validation=score, validation_tokens=nv)
                         improved = score < best
                         best = min(best, score)
                         if args.qk_norm or start:
                             bad_probes = next_bad_probes(score, best, bad_probes, args.pause_threshold)
                             stats.update(bad_probes=bad_probes, best_probe=best)
+                        phase = "checkpoint"
                         save_latest(score, improved=improved)
+                        log_memory("after_checkpoint")
+                        if device == "cuda":
+                            # Measure tensors held by unreachable Python reference cycles.
+                            log_memory("after_gc", collected_objects=gc.collect())
                     report(**stats)
                     if checkpoint and bad_probes >= 3:
                         report(paused=f"Three validation losses more than {args.pause_threshold:.1%} above best")
@@ -343,12 +381,18 @@ def run(args):
                     interval_start = time.monotonic()
 
             # Resume here if interrupted after training but before validation finished.
+            phase = "full_validation"
+            log_memory("before_full_validation")
             full, count = evaluate(model, valid, dev_order, positions, args.micro_batch, check_stop)
+            log_memory("after_full_validation")
+            phase = "sampling"
             assert count == len(valid) - 1
             samples = []
             for prompt in ["Suomen pääkaupunki on", "Aamulla metsässä", "Kun koira", "Tänään on"]:
                 check_stop()
                 samples.append(sample(model, tokenizer, prompt))
+            log_memory("after_sampling")
+            phase = "epoch_save"
             write_json(args.out / f"samples-{epoch}.json", samples)
             result = report(full_validation=full, perplexity=math.exp(full), validation_tokens=count,
                             best_probe=best,
@@ -361,6 +405,10 @@ def run(args):
             else:
                 completed = epoch
                 save_latest()
+    except torch.cuda.OutOfMemoryError:
+        if device == "cuda":
+            log_memory("oom", failed_phase=phase)
+        raise
     except PauseTraining as reason:
         save_latest()
         report(paused=str(reason))
