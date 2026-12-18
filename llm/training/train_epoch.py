@@ -414,6 +414,12 @@ def run(args):
         report(paused=str(reason))
 
 
+def default_corpus(architecture, size):
+    if architecture == "llama" and size == "120m":
+        return Path("data/local/fin-bpe16384"), DEFAULT_TOKENIZER.with_name("finnish_bpe16384.json")
+    return Path("data/local/fin-bpe8192"), DEFAULT_TOKENIZER
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--architecture", choices=ARCHITECTURES, default="transformer")
@@ -425,8 +431,8 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--warmup", type=int, help="Linear warmup steps across the whole run")
     parser.add_argument("--stop-at", metavar="HH:MM", help="Pause at the next local HH:MM")
-    parser.add_argument("--data", type=Path, default=Path("data/local/fin-bpe8192"))
-    parser.add_argument("--tokenizer", type=Path, default=DEFAULT_TOKENIZER)
+    parser.add_argument("--data", type=Path)
+    parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--micro-batch", type=int,
@@ -444,6 +450,9 @@ if __name__ == "__main__":
     mode.add_argument("--from-best", type=Path,
                       help="Start a new output directory at the saved step with a fresh optimizer")
     args = parser.parse_args()
+    data, tokenizer = default_corpus(args.architecture, args.size)
+    args.data = args.data or data
+    args.tokenizer = args.tokenizer or tokenizer
     if args.pause_threshold is None:
         args.pause_threshold = 0.05 if args.qk_norm else 0.20
     if not math.isfinite(args.weight_decay) or args.weight_decay < 0:

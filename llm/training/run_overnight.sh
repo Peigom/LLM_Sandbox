@@ -66,7 +66,13 @@ if (( EUID == 0 )); then
     echo "Run this script as your regular user. It calls sudo only for systemd-run." >&2
     exit 1
 fi
-for file in .venv/bin/python llm/training/train_epoch.py llm/tokenization/finnish_bpe.json data/local/fin-bpe8192/{manifest.json,train.bin,valid.bin}; do
+tokenizer=llm/tokenization/finnish_bpe.json
+data=data/local/fin-bpe8192
+if [[ $architecture == llama && $size == 120m ]]; then
+    tokenizer=llm/tokenization/finnish_bpe16384.json
+    data=data/local/fin-bpe16384
+fi
+for file in .venv/bin/python llm/training/train_epoch.py "$tokenizer" "$data"/{manifest.json,train.bin,valid.bin}; do
     if [[ ! -r $file ]]; then
         echo "Missing or unreadable: $file" >&2
         exit 1
@@ -74,6 +80,7 @@ for file in .venv/bin/python llm/training/train_epoch.py llm/tokenization/finnis
 done
 
 args=(--architecture "$architecture" --size "$size" --epochs 3 --batch "$batch"
+      --tokenizer "$tokenizer" --data "$data"
       --micro-batch "$micro_batch" --lr 0.0001 --warmup 1000
       --save-every "$save_every" --out "$out" --stop-at 06:50)
 if [[ $architecture == recurrent ]]; then

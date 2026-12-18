@@ -11,18 +11,28 @@ from llm.model import build_model, FinnishLM, LlamaLM
 from llm.model.layers.attention import Attention
 from llm.model.layers.rope import RotaryEmbedding
 from llm.model.layers.rmsnorm import RMSNorm
-from llm.tokenization.tokenizer import Tokenizer
+from llm.tokenization.tokenizer import DEFAULT_TOKENIZER, Tokenizer
 from llm.training.checkpoint import check_architecture
-from llm.training.train_epoch import backward_batch
+from llm.training.train_epoch import backward_batch, default_corpus
 
 
 class LlamaTests(unittest.TestCase):
     def test_preset(self):
+        data, path = default_corpus("llama", "120m")
+        self.assertEqual(data.name, "fin-bpe16384")
+        tokenizer = Tokenizer.load(path)
+        self.assertEqual(len(tokenizer.vocab), 16384)
         with torch.device("meta"):
-            model = LlamaLM(8192, "120m")
+            model = LlamaLM(len(tokenizer.vocab), "120m")
         self.assertEqual(model.context, 1024)
         self.assertEqual(len(model.blocks), 16)
-        self.assertEqual(sum(p.numel() for p in model.parameters()), 120_349_440)
+        self.assertEqual(sum(p.numel() for p in model.parameters()), 132_932_352)
+
+    def test_other_presets_keep_original_tokenizer(self):
+        for arch, size in [("transformer", "120m"), ("llama", "300m"), ("hybrid", "120m")]:
+            data, path = default_corpus(arch, size)
+            self.assertEqual(data.name, "fin-bpe8192")
+            self.assertEqual(path, DEFAULT_TOKENIZER)
 
     def test_rmsnorm_and_rotation(self):
         x = torch.randn(2, 4, 7, 16)

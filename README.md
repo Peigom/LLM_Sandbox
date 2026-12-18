@@ -36,17 +36,17 @@ before choosing a run.
 ## Llama-style Finnish decoder
 
 Choose `--architecture llama` in `llm.training.train_epoch` for a new model.
-The original Transformer remains the default. Both use the same local BPE,
+The original Transformer remains the default. Both use the same
 next-token loss, optimizer, scheduler, and checkpoint format. A checkpoint
 without an architecture field is treated as an original Transformer.
 Start the Llama-style model with fresh weights. It cannot load the original
 Transformer weights or Meta checkpoints.
 
-| Preset | Context | Width | Blocks | Query / KV heads | SwiGLU width | Parameters at 8,192 tokens |
+| Preset | Context | Width | Blocks | Query / KV heads | SwiGLU width | Default parameters |
 |---|---:|---:|---:|---:|---:|---:|
 | tiny | 64 | 64 | 2 | 4 / 2 | 192 | 1,147,200 |
 | 15m | 256 | 384 | 8 | 6 / 2 | 960 | 18,291,072 |
-| 120m | 1,024 | 768 | 16 | 12 / 4 | 2,240 | 120,349,440 |
+| 120m | 1,024 | 768 | 16 | 12 / 4 | 2,240 | 132,932,352 |
 | 300m | 2,048 | 1,024 | 24 | 16 / 4 | 3,008 | 301,515,776 |
 | 500m | 4,096 | 1,280 | 28 | 20 / 5 | 3,392 | 500,440,320 |
 
@@ -55,6 +55,18 @@ causal grouped-query attention with rotary query/key positions, and a
 SwiGLU feed-forward layer. Each branch adds its output to the residual
 stream. The final RMSNorm feeds a separate vocabulary projection. All
 linear maps are bias-free. See [layers](llm/model/layers/) for the math.
+
+The `120m` Llama preset uses 16,384 Finnish BPE tokens. The preset name
+stays the same. The larger embedding and output layers bring the total to
+132.9M parameters. Other presets still use 8,192 tokens.
+
+To prepare the 120m Llama data on a new machine, run the following once
+after preparing the raw Finnish corpus. The 16K tokenizer is included.
+
+```bash
+.venv/bin/python -m llm.preprocessing.encode_corpus \
+    --tokenizer llm/tokenization/finnish_bpe16384.json --out data/local/fin-bpe16384
+```
 
 Run the preview at any time. Start only after the current training service
 has stopped. Both launch modes use the same systemd unit, `fin-120m`.
