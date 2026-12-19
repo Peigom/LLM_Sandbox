@@ -1,5 +1,7 @@
 # A Finnish language model from scratch
 
+[Prepare and train the Finnish–English Llama pilot](docs/bilingual.md) with a shared 32,768-token vocabulary and CPU-mapped data.
+
 The Finnish language model lives in [llm/](llm/). Run Python commands
 from the repository root with the virtual environment active. Use
 `python -m` so Python can resolve imports across packages.

@@ -1,4 +1,4 @@
-"""Train a Finnish decoder over reshuffled passes through a pretokenized Finnish corpus."""
+"""Train a decoder over reshuffled passes through a pretokenized corpus."""
 
 import argparse
 import gc
@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
 
 import numpy as np
@@ -29,13 +30,16 @@ def loss_for(model, inputs, targets):
     return F.cross_entropy(scores.flatten(0, 1), targets.reshape(-1))
 
 
-def load_tokens(directory, name, info, vocab_size, device="cuda"):
-    """Verify while reading. Store IDs as int16 on the training device, converting batches to long."""
+def load_tokens(directory, name, info, vocab_size, device="cuda", *, mmap=False):
+    """Verify uint16 files, then use private CPU mappings or resident device tensors."""
     path = directory / (name + ".bin")
     count = info[name + "_tokens"]
     if path.stat().st_size != count * 2 or vocab_size > 32768:
         raise ValueError(f"Unexpected size for {path}")
-    data = torch.empty(count, device=device, dtype=torch.int16)
+    if mmap and sys.byteorder != "little":
+        raise ValueError("Mapped uint16 data requires a little-endian host")
+    if not mmap:
+        data = torch.empty(count, device=device, dtype=torch.int16)
     digest = hashlib.sha256()
     offset = 0
     with path.open("rb") as f:
@@ -44,19 +48,24 @@ def load_tokens(directory, name, info, vocab_size, device="cuda"):
             ids = np.frombuffer(chunk, dtype="<u2")
             if ids.max() >= vocab_size:
                 raise ValueError("Invalid token ID")
-            data[offset:offset + len(ids)] = torch.from_numpy(ids.astype(np.int16))
+            if not mmap:
+                data[offset:offset + len(ids)] = torch.from_numpy(ids.astype(np.int16))
             offset += len(ids)
     if digest.hexdigest() != info[name + "_sha256"]:
         raise ValueError(f"Checksum failed for {path}")
+    if mmap:
+        return torch.from_file(str(path), shared=False, size=count, dtype=torch.int16)
     return data
 
 
 def batch_from_blocks(data, blocks, positions):
     """Use each next-token target once. Mask only the incomplete final block."""
     width = positions.numel() - 1
-    indices = blocks[:, None] * width + positions
-    rows = data[indices.clamp_max(len(data) - 1)].long()
-    targets = rows[:, 1:].masked_fill(indices[:, 1:] >= len(data), -100)
+    # Preserve the original device RNG and permutation on resume. Gather
+    # only active rows from the CPU mapping before widening on the GPU.
+    indices = blocks.to(data.device)[:, None] * width + positions.to(data.device)
+    rows = data[indices.clamp_max(len(data) - 1)].to(positions.device).long()
+    targets = rows[:, 1:].masked_fill((indices[:, 1:] >= len(data)).to(positions.device), -100)
     return rows[:, :-1], targets
 
 
@@ -78,9 +87,9 @@ def backward_batch(model, x, y, micro_batch):
 @torch.no_grad()
 def evaluate(model, tokens, blocks, positions, batch, check_stop, diagnostics=None):
     model.eval()
-    total = torch.zeros((), device=tokens.device, dtype=torch.float64)
-    count = torch.zeros((), device=tokens.device, dtype=torch.long)
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=tokens.is_cuda):
+    total = torch.zeros((), device=positions.device, dtype=torch.float64)
+    count = torch.zeros((), device=positions.device, dtype=torch.long)
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=positions.is_cuda):
         for index, chunk in enumerate(blocks.split(batch)):
             check_stop()
             x, y = batch_from_blocks(tokens, chunk, positions)
@@ -214,10 +223,10 @@ def run(args):
         raise ValueError("Warmup exceeds remaining steps")
 
     # Micro-batching can change on resume without changing the update schedule.
-    print(json.dumps(dict(config, micro_batch=args.micro_batch,
+    print(json.dumps(dict(config, mmap=args.mmap, micro_batch=args.micro_batch,
                           gradient_checkpointing=args.gradient_checkpointing)), flush=True)
-    train = load_tokens(args.data, "train", info, vocab, device)
-    valid = load_tokens(args.data, "valid", info, vocab, device)
+    train = load_tokens(args.data, "train", info, vocab, device, mmap=args.mmap)
+    valid = load_tokens(args.data, "valid", info, vocab, device, mmap=args.mmap)
     positions = torch.arange(width + 1, device=device)
     if not args.resume:
         args.out.mkdir(parents=True)
@@ -388,7 +397,10 @@ def run(args):
             phase = "sampling"
             assert count == len(valid) - 1
             samples = []
-            for prompt in ["Suomen pääkaupunki on", "Aamulla metsässä", "Kun koira", "Tänään on"]:
+            prompts = ["Suomen pääkaupunki on", "Aamulla metsässä", "Kun koira", "Tänään on"]
+            if info.get("languages") == ["fi", "en"]:
+                prompts.extend(["The capital of Finland is", "In the morning sunlight"])
+            for prompt in prompts:
                 check_stop()
                 samples.append(sample(model, tokenizer, prompt))
             log_memory("after_sampling")
@@ -432,6 +444,7 @@ if __name__ == "__main__":
     parser.add_argument("--warmup", type=int, help="Linear warmup steps across the whole run")
     parser.add_argument("--stop-at", metavar="HH:MM", help="Pause at the next local HH:MM")
     parser.add_argument("--data", type=Path)
+    parser.add_argument("--mmap", action="store_true", help="Keep token files mapped on CPU")
     parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--batch", type=int, default=128)
