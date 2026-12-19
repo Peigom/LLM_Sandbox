@@ -7,6 +7,7 @@ import torch
 
 from llm.inference.generate import sample
 from llm.model import build_model
+from llm.preprocessing.prepare_instruct import prompt_text
 from llm.tokenization.tokenizer import Tokenizer
 
 
@@ -33,7 +34,10 @@ def main():
                         qk_norm=saved.get("qk_norm", False))
     model.load_state_dict(saved["model"])
     model.to(args.device)
-    print(sample(model, tokenizer, args.prompt, args.length, args.seed, stop_at_eos=args.stop_at_eos))
+    instruct = saved.get("sft", False)
+    prompt = prompt_text(args.prompt) if instruct else args.prompt
+    print(sample(model, tokenizer, prompt, args.length, args.seed,
+                 stop_at_eos=instruct or args.stop_at_eos, bos=instruct))
 
 
 if __name__ == "__main__":

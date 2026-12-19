@@ -35,3 +35,30 @@ targets[:row["answer_start"] - 1] = [-100] * (row["answer_start"] - 1)
 Pad targets with -100 and use cross entropy with ignore_index=-100.
 The last prompt token predicts the first answer token. EOS is supervised.
 Keep examples independent and use validation only for evaluation.
+
+## Fine-tuning and generation
+
+From the repository root, run
+
+```bash
+.venv/bin/python -m llm.training.train_sft
+```
+
+This loads checkpoints/llama-120m/final.pt and trains all weights with
+MyAdamW, a 5% warmup and cosine decay. Defaults are --epochs 2 --batch 16
+--lr 1e-5. CUDA uses BF16 autocast when supported. Each validation pass
+measures mean loss per answer token including EOS. Training loss is the
+running token-weighted mean for the current epoch.
+
+The output directory checkpoints/llama-120m-sft contains config.json,
+metrics.jsonl, best.pt (lowest validation loss among completed SFT epochs)
+and final.pt (last epoch). These are inference checkpoints without optimizer
+state. Use a fresh --output directory for another run. There is no automatic
+resume. To sample after the first epoch, run
+
+```bash
+.venv/bin/python -m llm.inference.sample_epoch "Mikä on Suomen pääkaupunki?" \
+    --checkpoint checkpoints/llama-120m-sft/best.pt --length 100
+```
+
+SFT checkpoints automatically enable the Finnish chat template, BOS and EOS stopping.

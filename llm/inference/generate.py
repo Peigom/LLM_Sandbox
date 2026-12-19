@@ -5,12 +5,12 @@ from torch.nn import functional as F
 
 
 @torch.no_grad()
-def sample(model, tokenizer, prompt, length=80, seed=1234, *, stop_at_eos=False):
+def sample(model, tokenizer, prompt, length=80, seed=1234, *, stop_at_eos=False, bos=False):
     was_training = model.training
     model.eval()
     device = model.token.weight.device
     rng = torch.Generator(device=device).manual_seed(seed)
-    ids = torch.tensor([tokenizer.encode(prompt)], device=device)
+    ids = torch.tensor([tokenizer.encode(prompt, bos=bos)], device=device)
     banned = [tokenizer.PAD, tokenizer.BOS]
     if not stop_at_eos:
         banned.append(tokenizer.EOS)
