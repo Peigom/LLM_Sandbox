@@ -1,0 +1,5 @@
+# Pause
+sudo systemctl freeze llama-fi-en-10b
+
+# Resume
+sudo systemctl thaw llama-fi-en-10b
